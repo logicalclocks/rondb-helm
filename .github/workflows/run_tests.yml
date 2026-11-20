@@ -112,6 +112,9 @@ jobs:
         - name: Tablespace data file hook tests
           run: ./test_scripts/tablespace-data-files-test.sh
 
+        - name: Rate limit tests
+          run: ./test_scripts/rate-limit-test.sh
+
         - name: Helm template
           if: always()
           run: |
