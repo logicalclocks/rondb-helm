@@ -31,6 +31,7 @@ spec:
 {{- with include "rondb.disabledStorageEngines" $ }}
         disabledStorageEnginesHash: {{ . | sha256sum }}
 {{- end }}
+        {{- with include "rondb.ndbUserRateLimitsAnnotation" $ }}{{ . | nindent 8 }}{{ end }}
     spec:
       terminationGracePeriodSeconds: {{ include "rondb.gracePeriod" (dict "v" $.Values "component" "mysqlds") }}
 {{- include "rondb.imagePullSecrets" . | indent 6 }}
