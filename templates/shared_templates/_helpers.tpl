@@ -95,21 +95,29 @@ storageClassName: {{ .Values.resources.requests.storage.classes.diskColumns | qu
 {{- $ := .root }}
 {{- if include "rondb.isInstall" $ }}
 {{- $memoryGiB := div $.Values.resources.limits.memory.ndbmtdsMiB 1024 | int }}
-{{- $requiredStorage := add 
-    (mul $memoryGiB 2.25)
+{{- /* mulf, not mul: sprig's integer functions truncate every argument,
+so (mul $memoryGiB 2.25) is 2 x memory and under-counts the LCP budget. */}}
+{{- $requiredStorage := add
+    (mulf $memoryGiB 2.25 | ceil | int)
     $.Values.resources.requests.storage.redoLogGiB
     (mul $.Values.resources.requests.storage.undoLogsGiB 2)
     $.Values.resources.requests.storage.logGiB
 }}
 {{- if not $.Values.resources.requests.storage.classes.diskColumns }}
-{{- $requiredStorage := add
+{{- /* "=" not ":=": a ":=" here would declare a new variable scoped to this
+if-block and the addition would never reach the comparison below. */}}
+{{- $requiredStorage = add
   $requiredStorage
   $.Values.resources.requests.storage.diskColumnGiB
 }}
 {{- end }}
-{{- if gt $requiredStorage (int $.Values.resources.requests.storage.ndbmtdGiB) }}
+{{- /* The filesystem takes its own share of the volume (~1.6% inode tables
+plus the journal on ext4): the same 3% + 2 GiB margin as the dedicated
+disk-column volume (RONDB-1154). */}}
+{{- $fsOverheadGiB := add (div (mul (int $.Values.resources.requests.storage.ndbmtdGiB) 3) 100) 2 }}
+{{- if gt (add $requiredStorage $fsOverheadGiB) (int $.Values.resources.requests.storage.ndbmtdGiB) }}
 # Validate that the requested storage is enough for the different components
-{{ fail (printf "The requested storage size %dGiB is not enough for the ndbmtds. Required: %dGiB" (int $.Values.resources.requests.storage.ndbmtdGiB) $requiredStorage) }}
+{{ fail (printf "The requested storage size %dGiB is not enough for the ndbmtds. Required: %dGiB plus %dGiB filesystem overhead" (int $.Values.resources.requests.storage.ndbmtdGiB) $requiredStorage $fsOverheadGiB) }}
 {{- end }}
   storage: {{ $.Values.resources.requests.storage.ndbmtdGiB | int }}Gi
 {{- else }}
@@ -120,8 +128,56 @@ storageClassName: {{ .Values.resources.requests.storage.classes.diskColumns | qu
 {{- $size := $claim.spec.resources.requests.storage }}
   storage: {{ $size }} # In case of an upgrade use the existing value
 {{- else }}
-  # Fallback to the value set via values.yaml 
+  # Fallback to the value set via values.yaml
   storage: {{ $.Values.resources.requests.storage.ndbmtdGiB | int }}Gi
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{ define "rondb.ndbmtd.diskColumnStorageSize" -}}
+{{- $ := .root }}
+{{- $diskColumnGiB := int $.Values.resources.requests.storage.diskColumnGiB }}
+{{- /* Filesystem overhead grows with the volume: ~1.6% inode tables plus the
+journal on ext4. 3% + 2 GiB keeps the diskColumnGiB tablespace file within
+the usable capacity (RONDB-1154). */}}
+{{- $computedGiB := add $diskColumnGiB (div (mul $diskColumnGiB 3) 100) 2 }}
+{{- /* A render without cluster access cannot read the size a cluster was
+installed with, and charts before 26.2.25 sized this volume differently
+(26.2.24: diskColumnGiB + 2 GiB). diskColumnVolumeGiB states the size of
+the existing claim there, where the formula would otherwise change it. */}}
+{{- $claimGiB := $computedGiB }}
+{{- $volumeGiB := $.Values.resources.requests.storage.diskColumnVolumeGiB }}
+{{- if $volumeGiB }}
+{{- $claimGiB = int $volumeGiB }}
+{{- end }}
+{{- if include "rondb.isInstall" $ }}
+{{- /* An install creates the volume, so it never gets less than the formula,
+which keeps diskColumnGiB usable next to the filesystem's own share; a size
+copied from an older cluster is below it. This also holds for an existing
+cluster that is still rendered as an install; its size is taken as stated
+once it is rendered as an upgrade. */}}
+{{- if lt $claimGiB $computedGiB }}
+{{ fail (printf "resources.requests.storage.diskColumnVolumeGiB (%d) is smaller than the %d GiB a new disk column volume needs (diskColumnGiB + 3%% + 2). Leave it unset in a new installation; render an existing cluster as an upgrade (mode: upgrade)." $claimGiB $computedGiB) }}
+{{- end }}
+  storage: {{ $claimGiB }}Gi
+{{- else }}
+{{- $statefulSetName := printf "node-group-%d" .nodeGroup }}
+{{- $sts := lookup "apps/v1" "StatefulSet" $.Release.Namespace $statefulSetName }}
+{{- if $sts }}
+{{- $existingSize := "" }}
+{{- range $claim := $sts.spec.volumeClaimTemplates }}
+{{- if eq $claim.metadata.name "rondb-ndbmtd-dc" }}
+{{- $existingSize = $claim.spec.resources.requests.storage }}
+{{- end }}
+{{- end }}
+{{- if $existingSize }}
+  storage: {{ $existingSize }} # In case of an upgrade use the existing value
+{{- else }}
+{{ fail (printf "StatefulSet %s exists without a rondb-ndbmtd-dc volume claim. Enabling resources.requests.storage.classes.diskColumns on an existing cluster is not supported: Kubernetes does not allow adding volumeClaimTemplates to a StatefulSet." $statefulSetName) }}
+{{- end }}
+{{- else }}
+  # Fallback to the value from values.yaml
+  storage: {{ $claimGiB }}Gi
 {{- end }}
 {{- end }}
 {{- end }}
@@ -134,19 +190,48 @@ storageClassName: {{ .Values.resources.requests.storage.classes.binlogFiles | qu
 {{ end }}
 {{- end }}
 
+{{/*
+Wait until every node group has a started ndbmtd, then for at most
+timeoutsMinutes.waitAllDatanodes until every active ndbmtd is started. For
+consumers that only need an operational cluster: MySQLds and SQL Jobs.
+
+The setting may be absent: "helm upgrade --reuse-values" of a release
+installed with an older chart keeps that chart's values, which lack it. It
+then defaults to 2 minutes, as in values.yaml. Checks presence rather than
+using "default", so that an explicit 0 is kept.
+*/}}
 {{- define "rondb.container.waitDatanodes" -}}
+{{- $minutes := 2 -}}
+{{- if hasKey .Values.timeoutsMinutes "waitAllDatanodes" -}}
+{{- $minutes = .Values.timeoutsMinutes.waitAllDatanodes -}}
+{{- end -}}
+{{- include "rondb.container.waitDatanodesCommon" (dict "root" . "waitAllSeconds" (mul (int $minutes) 60)) -}}
+{{- end }}
+
+{{/*
+Wait, without a time limit, until every active ndbmtd is started. For
+consumers that act on every ndbmtd (restore) or set up a new cluster.
+*/}}
+{{- define "rondb.container.waitAllDatanodes" -}}
+{{- include "rondb.container.waitDatanodesCommon" (dict "root" . "waitAllSeconds" "") -}}
+{{- end }}
+
+{{- define "rondb.container.waitDatanodesCommon" -}}
+{{- $root := .root -}}
 - name: wait-datanodes-dependency
-  image: {{ include "image_address" (dict "image" .Values.images.rondb) }}
-{{ include "rondb.ContainerSecurityContext" $ | indent 2 }}
-  imagePullPolicy: {{ $.Values.imagePullPolicy }}
+  image: {{ include "image_address" (dict "image" $root.Values.images.rondb) }}
+{{ include "rondb.ContainerSecurityContext" $root | indent 2 }}
+  imagePullPolicy: {{ $root.Values.imagePullPolicy }}
   command:
   - /bin/bash
   - -c
   - |
-{{ tpl (.Files.Get "files/scripts/wait_ndbmtds.sh") . | indent 4 }}
+{{ tpl ($root.Files.Get "files/scripts/wait_ndbmtds.sh") $root | indent 4 }}
   env:
   - name: MGMD_HOSTNAME
-    value: {{ include "rondb.mgmdHostname" . }}
+    value: {{ include "rondb.mgmdHostname" $root }}
+  - name: WAIT_ALL_DATANODES_SECONDS
+    value: {{ .waitAllSeconds | quote }}
   resources:
     limits:
       cpu: 0.3
@@ -305,6 +390,19 @@ spec:
 # This is an easy way to trigger rolling restarts of all RonDB Pods
 {{- define "rondb.configIniHash" -}}
 {{ mustRegexReplaceAll "NodeActive *=.*" (tpl ($.Files.Get "files/configs/config.ini") $) "" | sha256sum }}
+{{- end -}}
+
+# Identifies the release this render asks for. It is stamped on the StatefulSets
+# and on the mysqld-configs ConfigMap, so a client can tell that a StatefulSet
+# has received this render before trusting `kubectl rollout status`, which
+# reports an unpatched StatefulSet as complete. The install/upgrade mode is part
+# of it because the pod templates depend on it (rondb.container.waitSingleSetup),
+# so the first upgrade after an install restarts the MySQL servers with the chart
+# version and values unchanged. Keep it out of pod templates: it changes with
+# every value, and there it would restart RonDB each time.
+{{- define "rondb.rolloutTarget" -}}
+{{- $mode := dict "isInstall" (include "rondb.isInstall" $) "isUpgrade" (include "rondb.isUpgrade" $) -}}
+{{ dict "chartVersion" $.Chart.Version "values" $.Values "mode" $mode | mustToJson | sha256sum }}
 {{- end -}}
 
 # MaxDMLOperationsPerTransaction cannot exceed MaxNoOfConcurrentOperations

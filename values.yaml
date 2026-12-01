@@ -94,7 +94,7 @@ images:
     name: rondb
     registry: docker.io
     repository: hopsworks
-    tag: 26.02.12
+    tag: 26.02.15
   toolbox:
     name: hwutils
     registry: docker.io
@@ -392,6 +392,7 @@ resources:
         diskColumns: null
         mgmd: null
       diskColumnGiB: 2
+      diskColumnVolumeGiB: null
       logGiB: 2
       mgmdGiB: 1
       ndbmtdGiB: 30
@@ -470,6 +471,7 @@ timeoutsMinutes:
   ndbmtdStartupProbe: 240
   restoreNativeBackup: 120
   singleSetupMySQLds: 5
+  waitAllDatanodes: 2
 tls:
   caSecretName: null
 tolerations:

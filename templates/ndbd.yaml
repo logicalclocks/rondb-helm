@@ -8,6 +8,8 @@ metadata:
   # This will have the form of "node-group-0-0", "node-group-0-1", etc.
   name: node-group-{{ $nodeGroup }}
   namespace: {{ $.Release.Namespace }}
+  annotations:
+    rondb.hopsworks.ai/rollout-target: {{ include "rondb.rolloutTarget" $ | quote }}
 spec:
   serviceName: ndbmtd-ng-{{ $nodeGroup }}
   # When using a startup probe, one ndbmtd is only started after
@@ -54,11 +56,7 @@ spec:
 {{ include "rondb.storageClass.diskColumns" $ | indent 8 }}
         resources:
           requests:
-            # Add 2 GiB for overhead
-            storage: {{ add
-                $.Values.resources.requests.storage.diskColumnGiB 
-                2
-            }}Gi
+{{- include "rondb.ndbmtd.diskColumnStorageSize" (dict "root" $ "nodeGroup" $nodeGroup) | indent 10 }}
 {{- end }}
   # Still in beta mode (Jan 2024)
   persistentVolumeClaimRetentionPolicy:
