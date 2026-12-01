@@ -337,3 +337,12 @@ true
 {{- end -}}
 {{- end -}}
 {{- end -}}
+
+{{/*
+The storage engines the serving MySQLds refuse, or empty. Applied only beside a DDL MySQLd: without one the
+serving MySQLds run the DDL, migrations and local temporary tables themselves. A null value is empty: unset, the
+include would return "<no value>", which is truthy.
+*/}}
+{{- define "rondb.disabledStorageEngines" -}}
+{{- if .Values.meta.ddlMySQLd.enabled }}{{ .Values.mysql.config.disabledStorageEngines | default "" }}{{ end -}}
+{{- end }}

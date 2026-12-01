@@ -27,6 +27,10 @@ spec:
         rondbService: {{ include "rondb.labels.rondbService.mysqld" $ }}
       annotations:
         configIniHash: {{ include "rondb.configIniHash" $ }}
+{{- /* A subPath mount never sees ConfigMap updates, so a changed list must restart the pods */}}
+{{- with include "rondb.disabledStorageEngines" $ }}
+        disabledStorageEnginesHash: {{ . | sha256sum }}
+{{- end }}
     spec:
       terminationGracePeriodSeconds: {{ include "rondb.gracePeriod" (dict "v" $.Values "component" "mysqlds") }}
 {{- include "rondb.imagePullSecrets" . | indent 6 }}
@@ -175,7 +179,7 @@ spec:
         - name: mysqld-configs
           # Using "raw", so that we can sed NodeIds into the file
           mountPath: {{ include "rondb.dataDir" $ }}/my-raw.cnf
-          subPath: my.cnf
+          subPath: {{ if include "rondb.disabledStorageEngines" $ }}my-serving-mysqlds.cnf{{ else }}my.cnf{{ end }}
         - name: mysqld-configs
           mountPath: {{ include "rondb.dataDir" $ }}/metadata_create.sh
           subPath: metadata_create.sh
