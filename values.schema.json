@@ -1793,7 +1793,7 @@
             "properties": {
                 "internal": {
                     "type": "object",
-                    "description": "Request handling, scan diagnostics and memory settings of every RDRS pod, rendered as the Internal section of rest_api.json. Each key is rendered only when set, and the section only when at least one key is set, so RDRS images that predate a key keep starting (they reject unknown keys). DisableTransparentHugePages, MaxHttpReqSize, MaxBuffers, BufferPoolSharePercent, BufferShrinkAfterS, MaxBlobTextValueBytes, MaxOperationsPerBatchRequest and MaxOperationsPerNdbExecute need RDRS 26.02.12 or newer. When a key is null, RDRS uses its own default; for maxBuffers that default (0) derives the cap from the pod's memory limit. The request and response buffer sizes are not settings: RDRS computes them from the RonDB row limits (ReqBufferSize and RespBufferSize were removed from RDRS in RONDB-1144). When installed through the Hopsworks chart, the path is rondb.rondb.rdrs.internal.",
+                    "description": "Request handling, scan diagnostics and memory settings of every RDRS pod, rendered as the Internal section of rest_api.json. Each key is rendered only when set, and the section only when at least one key is set, so RDRS images that predate a key keep starting (they reject unknown keys). DisableTransparentHugePages, MaxHttpReqSize, MaxBuffers, BufferPoolSharePercent, BufferShrinkAfterS, MaxBlobTextValueBytes, MaxOperationsPerBatchRequest and MaxOperationsPerNdbExecute need RDRS 26.02.12 or newer, MaxBytesPerNdbExecute 26.02.16 or newer. When a key is null, RDRS uses its own default; for maxBuffers that default (0) derives the cap from the pod's memory limit. The request and response buffer sizes are not settings: RDRS computes them from the RonDB row limits (ReqBufferSize and RespBufferSize were removed from RDRS in RONDB-1144). When installed through the Hopsworks chart, the path is rondb.rondb.rdrs.internal.",
                     "additionalProperties": false,
                     "properties": {
                         "maxHttpReqSize": {
@@ -1917,10 +1917,20 @@
                                 "integer",
                                 "null"
                             ],
-                            "description": "Operations of a batch request RDRS sends to NDB in one execute round; not a cap on the batch request (see maxOperationsPerBatchRequest). Between 50 and 512. RDRS default 128. Replaces BatchMaxSize, which RDRS 26.02.12 and newer no longer reads.",
+                            "description": "Most operations of a batch request RDRS has in flight to NDB at a time; not a cap on the batch request (see maxOperationsPerBatchRequest). With one transaction per operation (rest.useSingleTransaction false, the RDRS default from 26.02.16), more are sent each time half of them have completed; with one transaction per batch, it is the number of operations sent in one execute round. Between 50 and 512. RDRS default 256 (128 before RDRS 26.02.16). Replaces BatchMaxSize, which RDRS 26.02.12 and newer no longer reads.",
                             "default": null,
                             "minimum": 50,
                             "maximum": 512
+                        },
+                        "maxBytesPerNdbExecute": {
+                            "type": [
+                                "integer",
+                                "null"
+                            ],
+                            "description": "Most bytes of rows a batch request has in flight to NDB at a time, next to maxOperationsPerNdbExecute: when rows are large, fewer reads are sent at once, so one batch cannot fill the data nodes' send buffers towards the pod, which every request shares. A read counts as the declared size of the columns it reads until rows like it have been read, then as their actual size plus a quarter; at least one read is always in flight. Between 65536 and 67108864. RDRS default 1048576 (1 MiB). Needs RDRS 26.02.16 or newer.",
+                            "default": null,
+                            "minimum": 65536,
+                            "maximum": 67108864
                         },
                         "operationIdMaxSize": {
                             "type": [
@@ -1962,7 +1972,7 @@
                                 "boolean",
                                 "null"
                             ],
-                            "description": "Run all operations of a batch request in one NDB transaction. RDRS default true.",
+                            "description": "Run all operations of a batch request in one NDB transaction. false gives every operation its own transaction, so the reads of a batch are coordinated by the data nodes that own them; that makes large batches faster. A batch that reads BLOB or TEXT columns always uses one transaction. RDRS default false from RDRS 26.02.16, true before.",
                             "default": null
                         },
                         "idleConnectionTimeoutS": {
@@ -2048,6 +2058,24 @@
                             "default": null,
                             "minimum": 1,
                             "maximum": 4294967295
+                        },
+                        "decodeThreads": {
+                            "type": [
+                                "integer",
+                                "null"
+                            ],
+                            "description": "Helper threads that decode the rows of one batch feature store or feature store scan request in parallel, to cut its latency (FeatureStore.DecodeThreads). The request thread always decodes too, so a request is never slower than decoding on its own thread. 0 decodes every request on its own thread. More than 8 adds little latency gain and costs throughput on a saturated pod. At most 256. RDRS default 8. Needs RDRS 26.02.16 or newer.",
+                            "default": null,
+                            "minimum": 0,
+                            "maximum": 256
+                        },
+                        "nativeAvroDecoder": {
+                            "type": [
+                                "boolean",
+                                "null"
+                            ],
+                            "description": "Decode the Avro values of complex features (array, map, struct) with the native C++ decoder (FeatureStore.NativeAvroDecoder). false uses only the Go decoder, as before RDRS 26.02.16: Avro map features are then not supported, and a decimal inside a complex feature is returned as the base64 of its unscaled bytes. RDRS default true. Needs RDRS 26.02.16 or newer.",
+                            "default": null
                         }
                     }
                 },

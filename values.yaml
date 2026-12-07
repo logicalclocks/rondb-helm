@@ -294,7 +294,9 @@ rdrs:
     mgmds: []
     slotsPerNode: 1
   featureStore:
+    decodeThreads: null
     metadataCachePreloadThreads: null
+    nativeAvroDecoder: null
   hpa:
     additionalMetrics: []
   internal:
@@ -303,6 +305,7 @@ rdrs:
     disableTransparentHugePages: null
     maxBlobTextValueBytes: null
     maxBuffers: null
+    maxBytesPerNdbExecute: null
     maxHttpReqSize: null
     maxOperationsPerBatchRequest: null
     maxOperationsPerNdbExecute: null

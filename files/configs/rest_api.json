@@ -85,12 +85,23 @@
 {{- end }}
     },
 {{- end }}
-{{- with include "rondb.rdrs.configFields" (dict "values" $.Values.rdrs.featureStore "indent" 12 "keys" (list
+{{- /* DecodeThreads and NativeAvroDecoder need RDRS 26.02.16 or newer. */}}
+{{- $featureStore := $.Values.rdrs.featureStore | default dict }}
+{{- $fsCache := include "rondb.rdrs.configFields" (dict "values" $featureStore "indent" 12 "keys" (list
       (list "metadataCachePreloadThreads" "PreloadThreads"))) }}
+{{- $fsFields := include "rondb.rdrs.configFields" (dict "values" $featureStore "indent" 8 "keys" (list
+      (list "decodeThreads" "DecodeThreads")
+      (list "nativeAvroDecoder" "NativeAvroDecoder"))) }}
+{{- if or $fsCache $fsFields }}
     "FeatureStore": {
+{{- if $fsCache }}
         "FeatureStoreMetadataCache": {
-            {{ . }}
-        }
+            {{ $fsCache }}
+        }{{ if $fsFields }},{{ end }}
+{{- end }}
+{{- if $fsFields }}
+        {{ $fsFields }}
+{{- end }}
     },
 {{- end }}
 {{- /*
@@ -117,7 +128,7 @@
 {{- /* DisableTransparentHugePages, MaxHttpReqSize, MaxBlobTextValueBytes,
        MaxBuffers, BufferPoolSharePercent, BufferShrinkAfterS,
        MaxOperationsPerBatchRequest and MaxOperationsPerNdbExecute need
-       RDRS 26.02.12 or newer. rdrs2 refuses to start when a non-zero
+       RDRS 26.02.12 or newer, MaxBytesPerNdbExecute 26.02.16 or newer. rdrs2 refuses to start when a non-zero
        MaxBuffers is below 2 or below PreAllocatedBuffers (RDRS default 128),
        so that fails the render. */}}
 {{- $internal := $.Values.rdrs.internal | default dict }}
@@ -145,6 +156,7 @@
       (list "bufferShrinkAfterS" "BufferShrinkAfterS")
       (list "maxOperationsPerBatchRequest" "MaxOperationsPerBatchRequest")
       (list "maxOperationsPerNdbExecute" "MaxOperationsPerNdbExecute")
+      (list "maxBytesPerNdbExecute" "MaxBytesPerNdbExecute")
       (list "operationIdMaxSize" "OperationIDMaxSize"))) }}
     "Internal": {
         {{ . }}
