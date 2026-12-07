@@ -157,9 +157,10 @@ rendered "maxBlobTextValueBytes alone" '{"MaxBlobTextValueBytes":4194304,"Buffer
 rendered "maxBlobTextValueBytes=0 (no limit) is rendered" '{"MaxBlobTextValueBytes":0,"BufferShrinkAfterS":900}' "Internal" --set rdrs.internal.maxBlobTextValueBytes=0
 rendered "maxBlobTextValueBytes at the 32-bit maximum is an integer" '{"MaxBlobTextValueBytes":4294967295,"BufferShrinkAfterS":900}' "Internal" --set rdrs.internal.maxBlobTextValueBytes=4294967295
 rendered "maxOperationsPerNdbExecute alone" '{"BufferShrinkAfterS":900,"MaxOperationsPerNdbExecute":64}' "Internal" --set rdrs.internal.maxOperationsPerNdbExecute=64
+rendered "maxBytesPerNdbExecute alone" '{"BufferShrinkAfterS":900,"MaxBytesPerNdbExecute":2097152}' "Internal" --set rdrs.internal.maxBytesPerNdbExecute=2097152
 rendered "operationIdMaxSize lands as OperationIDMaxSize" '{"BufferShrinkAfterS":900,"OperationIDMaxSize":512}' "Internal" --set rdrs.internal.operationIdMaxSize=512
 rendered "all Internal keys together, in rdrs2 key order" \
-  '{"MaxHttpReqSize":2097152,"MaxBlobTextValueBytes":4194304,"ScanRespBufferSize":4096,"ScanTimingEnabled":false,"SlowScanThresholdUs":5000,"SlowScanBufferSize":100,"PreAllocatedBuffers":8,"DisableTransparentHugePages":false,"MaxBuffers":256,"BufferPoolSharePercent":40,"BufferShrinkAfterS":30,"MaxOperationsPerBatchRequest":100,"MaxOperationsPerNdbExecute":64,"OperationIDMaxSize":512}' \
+  '{"MaxHttpReqSize":2097152,"MaxBlobTextValueBytes":4194304,"ScanRespBufferSize":4096,"ScanTimingEnabled":false,"SlowScanThresholdUs":5000,"SlowScanBufferSize":100,"PreAllocatedBuffers":8,"DisableTransparentHugePages":false,"MaxBuffers":256,"BufferPoolSharePercent":40,"BufferShrinkAfterS":30,"MaxOperationsPerBatchRequest":100,"MaxOperationsPerNdbExecute":64,"MaxBytesPerNdbExecute":2097152,"OperationIDMaxSize":512}' \
   "Internal" --set rdrs.internal.maxHttpReqSize=2097152 --set rdrs.internal.maxBlobTextValueBytes=4194304 \
   --set rdrs.internal.scanRespBufferSize=4096 \
   --set rdrs.internal.scanTimingEnabled=false --set rdrs.internal.slowScanThresholdUs=5000 \
@@ -167,7 +168,8 @@ rendered "all Internal keys together, in rdrs2 key order" \
   --set rdrs.internal.disableTransparentHugePages=false \
   --set rdrs.internal.maxBuffers=256 --set rdrs.internal.bufferPoolSharePercent=40 \
   --set rdrs.internal.bufferShrinkAfterS=30 --set rdrs.internal.maxOperationsPerBatchRequest=100 \
-  --set rdrs.internal.maxOperationsPerNdbExecute=64 --set rdrs.internal.operationIdMaxSize=512
+  --set rdrs.internal.maxOperationsPerNdbExecute=64 --set rdrs.internal.maxBytesPerNdbExecute=2097152 \
+  --set rdrs.internal.operationIdMaxSize=512
 rendered "an explicit null renders nothing" absent "Internal" --set rdrs.internal.maxBuffers=null --set rdrs.internal.bufferShrinkAfterS=null
 rendered "internal.disableTransparentHugePages=false tells rdrs2 to allow THP" '{"DisableTransparentHugePages":false,"BufferShrinkAfterS":900}' "Internal" --set rdrs.internal.disableTransparentHugePages=false
 rendered "internal.disableTransparentHugePages=true renders as set" '{"DisableTransparentHugePages":true,"BufferShrinkAfterS":900}' "Internal" --set rdrs.internal.disableTransparentHugePages=true
@@ -180,6 +182,16 @@ rendered "apiKey.preloadThreads keeps CacheRefreshIntervalMS" '180000' "Security
   --set rdrs.security.apiKey.preloadThreads=5
 rendered "featureStore.metadataCachePreloadThreads" '{"FeatureStoreMetadataCache":{"PreloadThreads":6}}' "FeatureStore" \
   --set rdrs.featureStore.metadataCachePreloadThreads=6
+rendered "featureStore.decodeThreads alone" '{"DecodeThreads":16}' "FeatureStore" \
+  --set rdrs.featureStore.decodeThreads=16
+rendered "featureStore.decodeThreads=0 (no helpers) is rendered" '{"DecodeThreads":0}' "FeatureStore" \
+  --set rdrs.featureStore.decodeThreads=0
+rendered "featureStore.nativeAvroDecoder=false is a JSON bool" '{"NativeAvroDecoder":false}' "FeatureStore" \
+  --set rdrs.featureStore.nativeAvroDecoder=false
+rendered "all FeatureStore keys together, in rdrs2 key order" \
+  '{"FeatureStoreMetadataCache":{"PreloadThreads":6},"DecodeThreads":16,"NativeAvroDecoder":true}' "FeatureStore" \
+  --set rdrs.featureStore.metadataCachePreloadThreads=6 --set rdrs.featureStore.decodeThreads=16 \
+  --set rdrs.featureStore.nativeAvroDecoder=true
 rendered "rateLimit.enable alone" '{"Enable":true}' "RateLimit" --set rdrs.rateLimit.enable=true
 rendered "rateLimit.fullApiKey=false alone is rendered" '{"FullAPIKey":false}' "RateLimit" --set rdrs.rateLimit.fullApiKey=false
 rendered "both RateLimit keys" '{"Enable":true,"FullAPIKey":true}' "RateLimit" \
@@ -222,6 +234,8 @@ rejects "bufferPoolSharePercent above 90" --set rdrs.internal.bufferPoolSharePer
 rejects "maxBlobTextValueBytes -1" --set rdrs.internal.maxBlobTextValueBytes=-1
 rejects "maxOperationsPerNdbExecute 49" --set rdrs.internal.maxOperationsPerNdbExecute=49
 rejects "maxOperationsPerNdbExecute 513" --set rdrs.internal.maxOperationsPerNdbExecute=513
+rejects "maxBytesPerNdbExecute 65535" --set rdrs.internal.maxBytesPerNdbExecute=65535
+rejects "maxBytesPerNdbExecute above 64 MiB" --set rdrs.internal.maxBytesPerNdbExecute=67108865
 rejects "maxOperationsPerBatchRequest 0" --set rdrs.internal.maxOperationsPerBatchRequest=0
 rejects "the removed batchMaxSize" --set rdrs.internal.batchMaxSize=128
 rejects "the old Go server keys (see the README upgrade note)" --set rdrs.internal.bufferSize=40960 --set rdrs.internal.gomaxprocs=4 --set rdrs.internal.maxAllocatedBuffers=235929
@@ -231,6 +245,9 @@ rejects "maxBuffers below the default preAllocatedBuffers (128)" --set rdrs.inte
 rejects "maxBuffers below preAllocatedBuffers" --set rdrs.internal.maxBuffers=4 --set rdrs.internal.preAllocatedBuffers=8
 rejects "a negative connectionRetries" --set rdrs.rondb.connectionRetries=-1
 rejects "apiKey.preloadThreads 0" --set rdrs.security.apiKey.preloadThreads=0
+rejects "featureStore.decodeThreads 257" --set rdrs.featureStore.decodeThreads=257
+rejects "a negative featureStore.decodeThreads" --set rdrs.featureStore.decodeThreads=-1
+rejects "a string for featureStore.nativeAvroDecoder" --set rdrs.featureStore.nativeAvroDecoder=no
 rejects "featureStore.metadataCachePreloadThreads 0" --set rdrs.featureStore.metadataCachePreloadThreads=0
 rejects "a log level outside the chart's list" --set rdrs.log.level=verbose
 rejects "an integer log level" --set rdrs.log.level=5

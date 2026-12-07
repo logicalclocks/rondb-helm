@@ -231,7 +231,7 @@ The exposed values, per section of `rest_api.json`:
 |---|---|---|---|
 | `rdrs.rest.numThreads` | `REST.NumThreads` | 64 | Worker threads; each holds a parse buffer of `maxHttpReqSize` bytes. 2 to 991. |
 | `rdrs.rest.useCompression` | `REST.UseCompression` | true | Send responses gzip-compressed. |
-| `rdrs.rest.useSingleTransaction` | `REST.UseSingleTransaction` | true | One NDB transaction for a whole batch request. |
+| `rdrs.rest.useSingleTransaction` | `REST.UseSingleTransaction` | false (true before 26.02.16) | One NDB transaction for a whole batch request. `false` gives every operation its own transaction, which makes large batches faster; a batch that reads BLOB or TEXT columns always uses one transaction. |
 | `rdrs.rest.idleConnectionTimeoutS` | `REST.IdleConnectionTimeoutS` | 0 (built-in 60 s) | Close a keep-alive connection idle for this long. 26.02.11 and newer. |
 | `rdrs.maxKeepaliveRequests` | `REST.MaxKeepaliveRequests` | 0 (off) | Requests per keep-alive connection; rendered when not 0. 26.02.11 and newer. |
 | `rdrs.uploadPath` | `REST.UploadPath` | `./uploads` | Directory for oversized request bodies; rendered when not empty. 26.02.11 and newer. |
@@ -258,6 +258,8 @@ probe passes only once preloading is done)
 | `rdrs.security.apiKey.cacheRefreshIntervalMS` | `Security.APIKey.CacheRefreshIntervalMS` | 180000 | API key cache refresh interval; always rendered. |
 | `rdrs.security.apiKey.preloadThreads` | `Security.APIKey.PreloadThreads` | 3 | Threads preloading the API key cache. |
 | `rdrs.featureStore.metadataCachePreloadThreads` | `FeatureStore.FeatureStoreMetadataCache.PreloadThreads` | 3 | Threads preloading the feature view metadata cache. |
+| `rdrs.featureStore.decodeThreads` | `FeatureStore.DecodeThreads` | 8 | Helper threads that decode the rows of one batch feature store or feature store scan request in parallel; the request thread always decodes too. 0 = each request decodes on its own thread. More than 8 adds little and costs throughput on a saturated pod. At most 256. 26.02.16 and newer. |
+| `rdrs.featureStore.nativeAvroDecoder` | `FeatureStore.NativeAvroDecoder` | true | Decode Avro values of complex features with the native C++ decoder. `false` uses only the Go decoder, as before 26.02.16: no Avro map features, and a decimal inside a complex feature comes back as base64 of its unscaled bytes. 26.02.16 and newer. |
 
 **Internal** (request handling and memory). RDRS 26.02.12 and newer bounds its
 memory: the request and response buffer sizes are computed from the RonDB row
@@ -267,7 +269,7 @@ batch request may carry at most a fixed number of operations. `MaxBuffers`,
 `MaxHttpReqSize` (older images call it `maxReqSize`), `MaxBlobTextValueBytes`,
 `BufferPoolSharePercent`, `BufferShrinkAfterS`, `DisableTransparentHugePages`,
 `MaxOperationsPerBatchRequest` and `MaxOperationsPerNdbExecute` need RDRS
-26.02.12 or newer.
+26.02.12 or newer, `MaxBytesPerNdbExecute` 26.02.16 or newer.
 
 | value | rest_api.json key | RDRS default | meaning |
 |---|---|---|---|
@@ -283,7 +285,8 @@ batch request may carry at most a fixed number of operations. `MaxBuffers`,
 | `rdrs.internal.bufferPoolSharePercent` | `Internal.BufferPoolSharePercent` | 50 | Share of the memory limit for the buffer pools and the JSON responses written from them when `maxBuffers` is derived. 1 to 90. Keep `resources.limits.memory.rdrsMiB` at 2 GiB or more; RDRS warns below that. |
 | `rdrs.internal.bufferShrinkAfterS` | `Internal.BufferShrinkAfterS` | 300 (chart default 900) | Idle seconds before surplus buffers are unmapped; 0 disables. The chart renders 900 (15 minutes) unless set to `null`. |
 | `rdrs.internal.maxOperationsPerBatchRequest` | `Internal.MaxOperationsPerBatchRequest` | 4096 | Largest batch request, in operations (batch feature store: entries); larger ones get 413. Large batches of wide rows need more than 2 GiB of RDRS memory. |
-| `rdrs.internal.maxOperationsPerNdbExecute` | `Internal.MaxOperationsPerNdbExecute` | 128 | Batch operations sent to NDB per execute round; not a cap. 50 to 512. |
+| `rdrs.internal.maxOperationsPerNdbExecute` | `Internal.MaxOperationsPerNdbExecute` | 256 (128 before 26.02.16) | Most operations of a batch request in flight to NDB at a time; not a cap on the batch (see `maxOperationsPerBatchRequest`). With one transaction per operation (`useSingleTransaction` false), more are sent each time half have completed; with one transaction per batch, the operations sent per execute round. 50 to 512. |
+| `rdrs.internal.maxBytesPerNdbExecute` | `Internal.MaxBytesPerNdbExecute` | 1048576 (1 MiB) | Most bytes of rows a batch request has in flight to NDB at a time, next to `maxOperationsPerNdbExecute`: with large rows fewer reads are sent at once, so one batch cannot fill the data nodes' send buffers towards the pod. A read counts as its columns' declared size until rows like it have been read, then their actual size plus a quarter; at least one read is always in flight. 65536 to 67108864. 26.02.16 and newer. |
 | `rdrs.internal.operationIdMaxSize` | `Internal.OperationIDMaxSize` | 256 | Longest operation ID in a batch request. At most 4096. |
 
 **TTLPurge** (the purge of expired rows in TTL tables; needs **26.02.9 and newer**)
