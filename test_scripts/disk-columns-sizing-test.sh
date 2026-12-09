@@ -330,7 +330,8 @@ assert "with the default InitialTablespaceSizeGiB file 0 fills diskColumnGiB, so
   "render_fails 'add up to 251 GiB, more than resources.requests.storage.diskColumnGiB (250)' \
     --set resources.requests.storage.diskColumnGiB=250 --set-json '$FILES=[1]'"
 
-for sizes in '[0]' '[1.5]' '[\"4G\"]'; do
+# An unbounded entry would overflow the fit check's sum and render.
+for sizes in '[0]' '[1.5]' '[\"4G\"]' '[16385]' '[9223372036854775807]'; do
   assert "$sizes is not an accepted list" \
     "render_fails 'InitialTablespaceAdditionalDataFilesGiB' --set-json '$FILES=$sizes'"
 done
