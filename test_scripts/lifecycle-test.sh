@@ -6,11 +6,11 @@
 
 cat <<'EOF' >/dev/null
 This runs a test suite with the following steps:
-1.  [Test: generate data] Setup cluster A, generate data
+1.  [Test: generate data] Setup cluster A, generate data, verify the default extent size of ts_1
 2.  [Test: replicate from scratch] Setup cluster B, replicate A->B, verify data
 3.  Shut down cluster A
 4.  [Test: create backup] Create backup B from cluster B
-5+6. [Test: restore backup + replicate from primary's backup] Setup cluster C, restore backup B, replicate B->C, verify data
+5+6. [Test: restore backup + replicate from primary's backup] Setup cluster C with another extent size, restore backup B, replicate B->C, verify data and that ts_1 has C's extent size
 7.  Shut down cluster B
 8.  [Test: replicate from 3rd party backup] Setup cluster D, restore B, replicate C->D, verify data
 9.  [Test: in-place restore safeguard] Verify in-place restore rejected with existing restore jobs
@@ -92,6 +92,16 @@ verifyReader() {
     echo "$username read row 1 in $namespace"
 }
 
+verifyExtentSize() {
+    local namespace=$1 expectedBytes=$2 extentSize
+    extentSize=$(rootMysql "$namespace" <<<"SELECT DISTINCT EXTENT_SIZE FROM INFORMATION_SCHEMA.FILES WHERE TABLESPACE_NAME = 'ts_1' AND FILE_TYPE = 'DATAFILE'")
+    if [[ "$extentSize" != "$expectedBytes" ]]; then
+        echo "Expected ts_1 extent size $expectedBytes in $namespace, got '$extentSize'" >&2
+        return 1
+    fi
+    echo "ts_1 extent size in $namespace is $extentSize"
+}
+
 # Mostly to check that the replica applier doesn't trip up (the heartbeat will cause further replication)
 testStability() {
     timeout 300 env K8S_NAMESPACE=$1 SLEEP_SECONDS=10 MIN_STABLE_MINUTES=1 bash -c .github/test_deploy_stability.sh || {
@@ -137,6 +147,7 @@ helm upgrade -i $CLUSTER_A_NAME \
     --set "meta.binlogServers.headlessClusterIp.name=$BINLOG_SERVER_HEADLESS"
 
 helm test -n $CLUSTER_A_NAME $CLUSTER_A_NAME --logs --filter name=generate-data
+verifyExtentSize "$CLUSTER_A_NAME" 1048576
 
 # Copy Secret into every namespace
 for namespace in ${namespaces[@]}; do
@@ -239,6 +250,7 @@ helm upgrade -i $CLUSTER_C_NAME \
     --values $restore_values_file \
     --set "clusterSize.minNumRdrs=0" \
     --set-string "restoreFromBackup.backupId=$BACKUP_B_ID" \
+    --set "rondbConfig.InitialTablespaceExtentSizeMiB=2" \
     --set "priorityClass=$CLUSTER_C_NAME" \
     --set "mysql.credentialsSecretName=$MYSQL_SECRET_NAME" \
     --set "mysql.supplyOwnSecret=true" \
@@ -254,6 +266,8 @@ helm upgrade -i $CLUSTER_C_NAME \
 
 testStability $CLUSTER_C_NAME
 helm test -n $CLUSTER_C_NAME $CLUSTER_C_NAME --logs --filter name=verify-data
+# The restore takes no disk objects from the backup, so ts_1 follows C's values
+verifyExtentSize "$CLUSTER_C_NAME" 2097152
 
 # Scale down replica appliers directly to avoid helm upgrade, which would
 # trigger the backupId validation check (backupId is still set).

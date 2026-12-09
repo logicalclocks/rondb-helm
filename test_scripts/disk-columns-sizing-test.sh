@@ -17,6 +17,8 @@
 #   diskColumnGiB there (and only there), plus the same 3% + 2 GiB
 #   filesystem margin the dedicated volume gets. The check runs on install
 #   only; upgrades of existing clusters are never blocked by it.
+# Part 4 — InitialTablespaceExtentSizeMiB: 1 MiB by default and when the
+#   key is absent; only powers of two up to 64 render.
 
 set -euo pipefail
 
@@ -252,6 +254,32 @@ helm template t "$CHART" --values "$CHART/values/minikube/small.yaml" \
   || { echo "helm template failed:"; tail -5 "$WORK_DIR/sharedupgrade.yaml.err"; exit 1; }
 assert "upgrade: the check never blocks an existing undersized cluster" \
   "grep -q 'kind: StatefulSet' '$WORK_DIR/sharedupgrade.yaml'"
+
+echo "Part 4 — initial tablespace extent size"
+
+render "$WORK_DIR/extent-default.yaml"
+assert "the default extent size is 1 MiB" \
+  "grep -q 'InitialTablespace=name=ts_1;extent_size=1M;' '$WORK_DIR/extent-default.yaml'"
+
+render "$WORK_DIR/extent-16.yaml" --set rondbConfig.InitialTablespaceExtentSizeMiB=16
+assert "16 renders the extent size of earlier charts" \
+  "grep -q 'InitialTablespace=name=ts_1;extent_size=16M;' '$WORK_DIR/extent-16.yaml'"
+
+# helm upgrade --reuse-values from a release made before the key existed
+# renders without it, as null does here.
+render "$WORK_DIR/extent-absent.yaml" --set rondbConfig.InitialTablespaceExtentSizeMiB=null
+assert "an absent key renders 1 MiB" \
+  "grep -q 'InitialTablespace=name=ts_1;extent_size=1M;' '$WORK_DIR/extent-absent.yaml'"
+
+# The schema messages differ between helm versions; both name the property.
+for size in 0 3 128; do
+  assert "$size is not an accepted extent size" \
+    "render_fails 'InitialTablespaceExtentSizeMiB' \
+      --set rondbConfig.InitialTablespaceExtentSizeMiB=$size"
+done
+assert "a fractional extent size is not accepted" \
+  "render_fails 'InitialTablespaceExtentSizeMiB' \
+    --set-json rondbConfig.InitialTablespaceExtentSizeMiB=1.5"
 
 echo
 echo "passed: $PASS  failed: $FAIL"

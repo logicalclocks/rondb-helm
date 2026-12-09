@@ -431,6 +431,7 @@ rondbConfig:
   FullRestartLogs: null
   HeartbeatIntervalDbApi: 5000
   HeartbeatIntervalDbDb: 5000
+  InitialTablespaceExtentSizeMiB: 1
   InitialTablespaceSizeGiB: -1
   LongMessageBuffer: null
   MaxDMLOperationsPerTransaction: 32768

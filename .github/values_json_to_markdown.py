@@ -16,7 +16,7 @@ def flatten_properties(properties, parent_key=""):
         field_path = f"{parent_key}.{key}" if parent_key else key
         # Check if enum is present (instead of type)
         if "enum" in value:
-            value["enum"] = [f'null' if not x else x for x in value["enum"]]
+            value["enum"] = ["null" if x is None or x == "" else str(x) for x in value["enum"]]
             field_type = f"enum: [{', '.join(value['enum'])}]"
         else:
             field_type = value.get("type", "")
