@@ -431,6 +431,7 @@ rondbConfig:
   FullRestartLogs: null
   HeartbeatIntervalDbApi: 5000
   HeartbeatIntervalDbDb: 5000
+  InitialTablespaceAdditionalDataFilesGiB: []
   InitialTablespaceExtentSizeMiB: 1
   InitialTablespaceSizeGiB: -1
   LongMessageBuffer: null

@@ -91,6 +91,16 @@ storageClassName: {{ .Values.resources.requests.storage.classes.diskColumns | qu
 {{ end }}
 {{- end }}
 
+{{- /* GiB of disk data the data node volume must hold: diskColumnGiB, which
+ts_1_data_file_0.dat never exceeds, plus the additional data files. */}}
+{{ define "rondb.diskDataGiB" -}}
+{{- $total := int .Values.resources.requests.storage.diskColumnGiB }}
+{{- range $size := .Values.rondbConfig.InitialTablespaceAdditionalDataFilesGiB }}
+{{- $total = add $total (int $size) }}
+{{- end }}
+{{- $total }}
+{{- end }}
+
 {{ define "rondb.ndbmtd.storageSize" -}}
 {{- $ := .root }}
 {{- if include "rondb.isInstall" $ }}
@@ -108,7 +118,7 @@ so (mul $memoryGiB 2.25) is 2 x memory and under-counts the LCP budget. */}}
 if-block and the addition would never reach the comparison below. */}}
 {{- $requiredStorage = add
   $requiredStorage
-  $.Values.resources.requests.storage.diskColumnGiB
+  (include "rondb.diskDataGiB" $ | int)
 }}
 {{- end }}
 {{- /* The filesystem takes its own share of the volume (~1.6% inode tables
@@ -136,11 +146,11 @@ disk-column volume (RONDB-1154). */}}
 
 {{ define "rondb.ndbmtd.diskColumnStorageSize" -}}
 {{- $ := .root }}
-{{- $diskColumnGiB := int $.Values.resources.requests.storage.diskColumnGiB }}
+{{- $diskDataGiB := include "rondb.diskDataGiB" $ | int }}
 {{- /* Filesystem overhead grows with the volume: ~1.6% inode tables plus the
-journal on ext4. 3% + 2 GiB keeps the diskColumnGiB tablespace file within
-the usable capacity (RONDB-1154). */}}
-{{- $computedGiB := add $diskColumnGiB (div (mul $diskColumnGiB 3) 100) 2 }}
+journal on ext4. 3% + 2 GiB keeps the tablespace files within the usable
+capacity (RONDB-1154). */}}
+{{- $computedGiB := add $diskDataGiB (div (mul $diskDataGiB 3) 100) 2 }}
 {{- /* A render without cluster access cannot read the size a cluster was
 installed with, and charts before 26.2.25 sized this volume differently
 (26.2.24: diskColumnGiB + 2 GiB). diskColumnVolumeGiB states the size of
@@ -152,12 +162,12 @@ the existing claim there, where the formula would otherwise change it. */}}
 {{- end }}
 {{- if include "rondb.isInstall" $ }}
 {{- /* An install creates the volume, so it never gets less than the formula,
-which keeps diskColumnGiB usable next to the filesystem's own share; a size
+which keeps the tablespace files usable next to the filesystem's own share; a size
 copied from an older cluster is below it. This also holds for an existing
 cluster that is still rendered as an install; its size is taken as stated
 once it is rendered as an upgrade. */}}
 {{- if lt $claimGiB $computedGiB }}
-{{ fail (printf "resources.requests.storage.diskColumnVolumeGiB (%d) is smaller than the %d GiB a new disk column volume needs (diskColumnGiB + 3%% + 2). Leave it unset in a new installation; render an existing cluster as an upgrade (mode: upgrade)." $claimGiB $computedGiB) }}
+{{ fail (printf "resources.requests.storage.diskColumnVolumeGiB (%d) is smaller than the %d GiB a new disk column volume needs (diskColumnGiB plus the rondbConfig.InitialTablespaceAdditionalDataFilesGiB sizes, + 3%% + 2). Leave it unset in a new installation; render an existing cluster as an upgrade (mode: upgrade)." $claimGiB $computedGiB) }}
 {{- end }}
   storage: {{ $claimGiB }}Gi
 {{- else }}
