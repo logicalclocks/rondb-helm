@@ -1726,7 +1726,7 @@
                         "integer",
                         "null"
                     ],
-                    "description": "Percent of each data node's rate pool that USER and DATABASE QUOTA rate limits may allocate in total (config.ini RateLimitBudgetPercent, RONDB-1158); the pool is 1,000,000 rate units per block and send thread. Rendered only when set; RonDB default 50. Changing it is a rolling restart of the data nodes and of every other pod that carries the config.ini hash. Upgrade note: a cluster that allocated more than 50% under the earlier create-then-alter path cannot grow its allocation under the default (lowering and dropping still work) until this is raised to cover it or the allocations drain below 50%. Needs a RonDB release with RONDB-1158: an older management server refuses the unknown parameter.",
+                    "description": "Percent of each data node's rate pool that USER and DATABASE QUOTA rate limits may allocate in total (config.ini RateLimitBudgetPercent, RONDB-1158); the pool is 1,000,000 rate units per block thread (send threads are not counted). Rendered only when set; RonDB default 50. Changing it is a rolling restart of the data nodes and of every other pod that carries the config.ini hash. Upgrade note: a cluster that allocated more than 50% under the earlier create-then-alter path cannot grow its allocation under the default (lowering and dropping still work) until this is raised to cover it or the allocations drain below 50%. Needs a RonDB release with RONDB-1158: an older management server refuses the unknown parameter.",
                     "default": null,
                     "minimum": 1,
                     "maximum": 100
