@@ -1651,6 +1651,20 @@
                     "description": "InitialTableSpace size in GiB. By default, it is set to -1, which enforces the initial tablespace to use the entire diskColumnGiB space. If set to 0, the same behaviour applies and the diskColumnGiB is used.",
                     "default": -1
                 },
+                "InitialTablespaceExtentSizeMiB": {
+                    "type": "integer",
+                    "description": "Extent size in MiB of the initial tablespace (ts_1). An extent is the unit of tablespace that a table fragment takes with its first row on disk and keeps until the table is dropped or truncated. RonDB uses this value only when it creates the tablespace: at the initial start of a new cluster, a restore into a new cluster or an in-place restore. An existing tablespace keeps its extent size. A changed value still restarts the RonDB pods once, as any change to config.ini does, which interrupts RonDB on a cluster with one data node. Earlier charts used 16 MiB; set 16 when upgrading from one to keep config.ini unchanged, so that this value restarts nothing. Only powers of two up to 64 are accepted: they divide every whole-GiB data file, and larger extents save almost no memory. Each extent has a header kept in DiskPageBufferMemory, about 32 KiB per GiB of tablespace at 1 MiB and about 17 KiB at 16 MiB, which must fit in DiskPageBufferMemory / (LDM threads + 1) minus 1 MiB on each data node, or the data node cannot create the tablespace.",
+                    "enum": [
+                        1,
+                        2,
+                        4,
+                        8,
+                        16,
+                        32,
+                        64
+                    ],
+                    "default": 1
+                },
                 "DiskPageBufferMemory": {
                     "type": [
                         "string",
