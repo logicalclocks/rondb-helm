@@ -259,7 +259,12 @@ for i in "${MISSING[@]}"; do
             continue
         fi
         print_inventory
-        fail "adding $name failed: $out"
+        hint=""
+        # 1509 does not say why; a full volume is logged by the data node.
+        if [[ $out == *"error 1509"* ]]; then
+            hint=" A data node could not create the file; its log names the cause, such as a full volume."
+        fi
+        fail "adding $name failed: $out$hint"
     done
     read_inventory
     if [ "${HAVE[$name]:-}" != "${EXPECTED_BYTES[$i]}" ]; then

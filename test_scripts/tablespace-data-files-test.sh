@@ -292,6 +292,10 @@ run_case "$FILE0" "alter_error=1515 'Out of DiskPageBufferMemory'"
 assert "ALTER refused for another reason: fails with the NDB error and the verified files" \
   '[ "$RC" -eq 1 ] && [ "$(alters)" = "ts_1_data_file_1.dat 1" ] && output_has "Out of DiskPageBufferMemory" && output_has "ts_1_data_file_0.dat: $((2 * G)) bytes"'
 
+run_case "$FILE0" "alter_error=1509 'File system error, check if path,permissions etc'"
+assert "ALTER refused with a file system error (1509): points at the data node logs" \
+  '[ "$RC" -eq 1 ] && output_has "error 1509" && output_has "its log names the cause"'
+
 run_case "$FILE0" alter_lost=1
 assert "ALTER outcome unknown (lost connection) but the file exists: counted as added" \
   '[ "$RC" -eq 0 ] && [ "$(alters)" = "ts_1_data_file_1.dat 1 ts_1_data_file_2.dat 1" ]'

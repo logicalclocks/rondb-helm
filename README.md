@@ -139,9 +139,12 @@ To grow a running cluster:
 3. Make sure every data node volume holds the new size: the disk column volume
    `rondb-ndbmtd-dc-node-group-<g>-<r>` when `classes.diskColumns` is set, else
    `rondb-ndbmtd-node-group-<g>-<r>`. Growing them is manual: expand each PVC
-   (its storage class needs `allowVolumeExpansion: true`), then recreate each
-   `node-group-<g>` StatefulSet with the larger volume claim template, deleting
-   it with `--cascade=orphan` and creating it again. The
+   (its storage class needs `allowVolumeExpansion: true`) and wait until its
+   status shows the new capacity, which the upgrade checks. Then recreate each
+   `node-group-<g>` StatefulSet with the larger volume claim template: save its
+   manifest, delete it with `--cascade=orphan` and create it again from the
+   edited manifest with `kubectl create`, before the upgrade. The running pods
+   stay; the upgrade refuses while a `node-group-<g>` StatefulSet is missing. The
    [RonDB documentation](https://docs.rondb.com/rondb_helm/#growing-the-disk-data-tablespace)
    gives the commands. Argo CD renders without reading the cluster, so there
    also set `diskColumnVolumeGiB` (or `ndbmtdGiB` for the shared volume) to the
@@ -166,16 +169,22 @@ The upgrade:
 
 A failed Job stays for its log until the next upgrade. Running the upgrade again
 with the same list completes a partial run, and adds nothing when every file
-exists.
+exists. A data node that cannot create a file, for example on a volume with too
+little free space, fails the `ADD DATAFILE` with NDB error 1509 and no node keeps
+the file; that data node's log names the cause. Free the space or grow the
+volume, then run the upgrade again.
 
 The Job waits up to `timeoutsMinutes.tablespaceDataFiles` (120 minutes) for its
 MySQL server to log in and for the data nodes to restart. Writing the files has
-no limit: RonDB writes each file in full. Helm waits for a hook Job only up to
-`--timeout` (5 minutes by default), and Flux up to the HelmRelease's
-`spec.upgrade.timeout` (else `spec.timeout`). Under Argo CD the Job is a
-PostSync hook: it runs on every sync of the whole application while the list is
-not empty, reading the files once when none is missing. A sync of selected
-resources skips hooks.
+no limit, as an interrupted write leaves its outcome unknown. RonDB allocates
+and zeroes each file in full before it is used. Where the filesystem can
+allocate and zero a range (`fallocate`), as ext4 does, this is fast: a 4 GiB
+file took 0.2 seconds in a test. Otherwise RonDB writes every page. Helm waits
+for a hook Job only up to `--timeout` (5 minutes by default), and Flux up to the
+HelmRelease's `spec.upgrade.timeout` (else `spec.timeout`). Under Argo CD the
+Job is a PostSync hook: it runs on every sync of the whole application while the
+list is not empty, reading the files once when none is missing. A sync of
+selected resources skips hooks.
 
 A restore into a new cluster creates `ts_1` from that cluster's values, not from
 the backup: give it the same file values, or a `ts_1` at least as large. The
