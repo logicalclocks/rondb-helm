@@ -83,6 +83,14 @@ q() {
         --protocol=socket --socket="$SOCKET" --batch --skip-column-names \
         --init-command="SET @@SESSION.SQL_LOG_BIN=0;" "${@:1:$#-1}" -e "$sql"
 }
+# Statements on stdin. There --force carries on after a failed statement,
+# which -e never does, so a SHOW WARNINGS after it reports the NDB error code;
+# the exit status is then that of the last statement.
+q_stdin() {
+    MYSQL_PWD="$MYSQL_ROOT_PASSWORD" command mysql -uroot -hlocalhost \
+        --protocol=socket --socket="$SOCKET" --batch --skip-column-names \
+        --init-command="SET @@SESSION.SQL_LOG_BIN=0;" --force
+}
 MYSQL_ERRORS=$(mktemp)
 
 # Root gets its real password once the stored users reach this MySQLd, which
@@ -237,12 +245,13 @@ for i in "${MISSING[@]}"; do
     gib=$((EXPECTED_BYTES[$i] / GIB))
     log "Adding $name ($gib GiB) to ts_1"
     while true; do
-        # --force runs SHOW WARNINGS after a failed ALTER, in the same
-        # session: the NDB error code is only among the warnings.
-        out=$(q --force "ALTER TABLESPACE ts_1 ADD DATAFILE '$name' INITIAL_SIZE ${gib}G; SHOW WARNINGS") && break
-        # A lost connection can leave the outcome unknown; RonDB has the answer.
+        # The NDB error code of a failed ALTER is only among the warnings.
+        out=$(printf '%s\n' "ALTER TABLESPACE ts_1 ADD DATAFILE '$name' INITIAL_SIZE ${gib}G;" \
+            "SHOW WARNINGS;" | q_stdin 2>&1) || true
+        # Only the inventory tells whether the file was added, also after a
+        # lost connection; its size is checked below.
         read_inventory
-        if [ "${HAVE[$name]:-}" = "${EXPECTED_BYTES[$i]}" ]; then break; fi
+        if [ -n "${HAVE[$name]:-}" ]; then break; fi
         # 711: System busy with node restart, schema operations not allowed.
         if [[ $out == *"error 711"* ]] && [ "$SECONDS" -lt "$DEADLINE" ]; then
             log "A data node is restarting; retrying in 10 seconds"
@@ -250,7 +259,7 @@ for i in "${MISSING[@]}"; do
             continue
         fi
         print_inventory
-        fail "adding $name failed (MySQL error above): $out"
+        fail "adding $name failed: $out"
     done
     read_inventory
     if [ "${HAVE[$name]:-}" != "${EXPECTED_BYTES[$i]}" ]; then

@@ -130,7 +130,7 @@ def take(name):
     if left > 0:
         write(name, str(left - 1))
     return left > 0
-sql = sys.argv[sys.argv.index("-e") + 1]
+sql = sys.argv[sys.argv.index("-e") + 1] if "-e" in sys.argv else sys.stdin.read()
 if sql == "SELECT 1":
     fails = read("login_fails", "0").strip()
     if fails == "always" or int(fails) > 0:
@@ -160,6 +160,8 @@ elif "ndbinfo.nodes" in sql:
     for row in states[min(calls, len(states) - 1)]:
         print("\t".join(map(str, row)))
 elif sql.startswith("ALTER TABLESPACE"):
+    # As the real client with --force and the statements on stdin: the error
+    # on stderr, SHOW WARNINGS on stdout, exit status 0 (that of SHOW WARNINGS).
     name, gib = re.search(r"ADD DATAFILE '([^']+)' INITIAL_SIZE (\d+)G", sql).groups()
     with open(os.path.join(fake, "alters.log"), "a") as f:
         f.write(f"{name} {gib}\n")
@@ -169,11 +171,12 @@ elif sql.startswith("ALTER TABLESPACE"):
         sys.stderr.write("ERROR 1205 (HY000) at line 1: Lock wait timeout exceeded; try restarting transaction\n")
         print("Warning\t1296\tGot error 711 'System busy with node restart, schema operations not allowed' from NDB")
         print("Error\t1205\tLock wait timeout exceeded; try restarting transaction")
-        sys.exit(1)
+        sys.exit(0)
     if read("alter_error"):
-        sys.stderr.write("ERROR 1528 (HY000) at line 1: Failed to create DATAFILE\n")
+        sys.stderr.write("ERROR 1533 (HY000) at line 1: Failed to alter: CREATE DATAFILE FAILED\n")
         print(f"Warning\t1296\tGot error {read('alter_error').strip()} from NDB")
-        sys.exit(1)
+        print("Error\t1533\tFailed to alter: CREATE DATAFILE FAILED")
+        sys.exit(0)
     write("inventory", read("inventory") + f"./{name}\t{int(gib) * 1073741824}\n")
     if read("alter_lost") == "1":
         write("alter_lost", "0")
