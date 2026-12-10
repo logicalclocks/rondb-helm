@@ -62,7 +62,7 @@ log "Starting a socket-only MySQLd"
 "${CMD[@]}" --log-error-verbosity=3 --skip-networking --daemonize
 
 stop_mysqld() {
-    mysqladmin -uroot --password="$MYSQL_ROOT_PASSWORD" --socket="$SOCKET" shutdown 2>/dev/null \
+    MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqladmin -uroot --socket="$SOCKET" shutdown 2>/dev/null \
         || mysqladmin -uroot --socket="$SOCKET" shutdown 2>/dev/null || true
 }
 trap stop_mysqld EXIT
@@ -75,14 +75,15 @@ until mysqladmin -uroot --socket="$SOCKET" ping --silent --connect-timeout=2; do
 done
 
 # q [mysql option...] <sql>: runs SQL as root and prints the result
-# tab-separated without headers; errors go to the log. Keeps mysql's exit
+# tab-separated without headers; errors go to stderr. Keeps mysql's exit
 # status.
 q() {
     local sql="${*: -1}"
-    command mysql -uroot -hlocalhost --password="$MYSQL_ROOT_PASSWORD" \
+    MYSQL_PWD="$MYSQL_ROOT_PASSWORD" command mysql -uroot -hlocalhost \
         --protocol=socket --socket="$SOCKET" --batch --skip-column-names \
         --init-command="SET @@SESSION.SQL_LOG_BIN=0;" "${@:1:$#-1}" -e "$sql"
 }
+MYSQL_ERRORS=$(mktemp)
 
 # Root gets its real password once the stored users reach this MySQLd, which
 # needs an API slot. The setup-mysql-users Job can hold the last spare one
@@ -102,17 +103,38 @@ INVENTORY_SQL="SELECT DISTINCT FILE_NAME, TOTAL_EXTENTS * EXTENT_SIZE FROM INFOR
   WHERE ENGINE = 'ndbcluster' AND TABLESPACE_NAME = 'ts_1' AND FILE_TYPE = 'DATAFILE'"
 
 # read_inventory: fills HAVE (file name -> bytes of extents) from RonDB.
+# While the cluster is down, as in a restart with one data replica, the query
+# fails or reads NULL sizes; keep trying until the deadline.
 declare -A HAVE
 read_inventory() {
-    local out name bytes
-    out=$(q "$INVENTORY_SQL") || fail "cannot read the ts_1 data files (MySQL error above)"
-    HAVE=()
-    while IFS=$'\t' read -r name bytes; do
-        [ -n "$name" ] || continue
-        name=${name#./}
-        [[ $name != */* ]] || fail "ts_1 has a data file outside FileSystemPathDataFiles: $name"
-        HAVE[$name]=$bytes
-    done <<< "$out"
+    local out name bytes complete reason next_report=0
+    while true; do
+        HAVE=()
+        complete=false
+        if out=$(q "$INVENTORY_SQL" 2>"$MYSQL_ERRORS"); then
+            complete=true
+            while IFS=$'\t' read -r name bytes; do
+                [ -n "$name" ] || continue
+                if ! [[ $bytes =~ ^[0-9]+$ ]]; then
+                    complete=false
+                    reason="$name has no size ($bytes)"
+                    break
+                fi
+                name=${name#./}
+                [[ $name != */* ]] || fail "ts_1 has a data file outside FileSystemPathDataFiles: $name"
+                HAVE[$name]=$bytes
+            done <<< "$out"
+        else
+            reason=$(tail -1 "$MYSQL_ERRORS")
+        fi
+        [ "$complete" != true ] || return 0
+        [ "$SECONDS" -lt "$DEADLINE" ] || fail "cannot read the ts_1 data files: $reason"
+        if [ "$SECONDS" -ge "$next_report" ]; then
+            log "Cannot read the ts_1 data files yet, retrying: $reason"
+            next_report=$((SECONDS + 60))
+        fi
+        sleep 10
+    done
 }
 
 print_inventory() {
@@ -170,19 +192,22 @@ NODE_STATE_SQL="SELECT n.node_id, n.status, IFNULL(p.node_version, ''), IFNULL(v
   LEFT JOIN ndbinfo.config_values v ON v.node_id = n.node_id
     AND v.config_param = (SELECT param_number FROM ndbinfo.config_params WHERE param_name = 'InitialTablespace')"
 
-out=$(q "SELECT DISTINCT node_version FROM ndbinfo.processes
-  WHERE node_id = (SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'Ndb_cluster_node_id')") \
-    || fail "cannot read this MySQLd's RonDB version (MySQL error above)"
-OWN_VERSION=$out
-[ -n "$OWN_VERSION" ] || fail "ndbinfo.processes does not list this MySQLd"
+OWN_VERSION_SQL="SELECT DISTINCT node_version FROM ndbinfo.processes
+  WHERE node_id = (SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'Ndb_cluster_node_id')"
+OWN_VERSION=""
 
 # Plain helm upgrade starts this hook while the data nodes may still be
 # restarting with the new configuration.
-log "Waiting until data nodes ${ACTIVE_NODE_IDS[*]} are started with RonDB $OWN_VERSION and the new InitialTablespace"
+log "Waiting until data nodes ${ACTIVE_NODE_IDS[*]} are started with this MySQLd's RonDB version and the new InitialTablespace"
 next_report=0
 while true; do
+    if [ -z "$OWN_VERSION" ]; then
+        OWN_VERSION=$(q "$OWN_VERSION_SQL" 2>/dev/null) || OWN_VERSION=""
+        if [ -n "$OWN_VERSION" ]; then log "This MySQLd runs RonDB $OWN_VERSION"; fi
+    fi
     out=$(q "$NODE_STATE_SQL" 2>/dev/null) || out=""
     pending=()
+    if [ -z "$OWN_VERSION" ]; then pending+=("this MySQLd's RonDB version not readable"); fi
     for id in "${ACTIVE_NODE_IDS[@]}"; do
         row=$(awk -F'\t' -v id="$id" '$1 == id' <<< "$out")
         IFS=$'\t' read -r _ status version value <<< "$row"

@@ -111,6 +111,9 @@ printf '#!/bin/bash\n[ "$1" = -i ] && exit 0\nexec %s "$@"\n' "$(command -v sed)
 #   alter_711    ALTERs refused with error 711 before one succeeds
 #   alter_error  an ALTER refused with this NDB error
 #   alter_lost   1: the first ALTER adds the file but reports a lost connection
+#   inventory_down, inventory_null, version_down
+#                the first N inventory reads fail as in a cluster outage,
+#                return NULL sizes, or the first N version reads fail
 cat > "$WORK_DIR/fake_mysql.py" <<'FAKE'
 import json, os, re, sys
 fake = os.environ["FAKE"]
@@ -121,6 +124,12 @@ def read(name, default=""):
         return default
 def write(name, text):
     open(os.path.join(fake, name), "w").write(text)
+def take(name):
+    """True while the counter file holds a positive number; counts it down."""
+    left = int(read(name, "0"))
+    if left > 0:
+        write(name, str(left - 1))
+    return left > 0
 sql = sys.argv[sys.argv.index("-e") + 1]
 if sql == "SELECT 1":
     fails = read("login_fails", "0").strip()
@@ -131,8 +140,18 @@ if sql == "SELECT 1":
         sys.exit(1)
     print(1)
 elif "INFORMATION_SCHEMA.FILES" in sql:
-    sys.stdout.write(read("inventory"))
+    if take("inventory_down"):
+        sys.stderr.write("ERROR 1296 (HY000) at line 1: Got error 4009 'Cluster Failure' from NDBCLUSTER\n")
+        sys.exit(1)
+    if take("inventory_null"):
+        for line in read("inventory").splitlines():
+            print(line.split("\t")[0] + "\tNULL")
+    else:
+        sys.stdout.write(read("inventory"))
 elif "Ndb_cluster_node_id" in sql:
+    if take("version_down"):
+        sys.stderr.write("ERROR 1296 (HY000) at line 1: Got error 4009 'Cluster Failure' from NDBCLUSTER\n")
+        sys.exit(1)
     print("26.02.15")
 elif "ndbinfo.nodes" in sql:
     states = json.loads(read("nodes.json"))
@@ -272,6 +291,22 @@ assert "ALTER refused for another reason: fails with the NDB error and the verif
 run_case "$FILE0" alter_lost=1
 assert "ALTER outcome unknown (lost connection) but the file exists: counted as added" \
   '[ "$RC" -eq 0 ] && [ "$(alters)" = "ts_1_data_file_1.dat 1 ts_1_data_file_2.dat 1" ]'
+
+run_case "$FILE0" inventory_down=2
+assert "inventory read during a cluster outage: retried, then files added" \
+  '[ "$RC" -eq 0 ] && [ "$(alters)" = "ts_1_data_file_1.dat 1 ts_1_data_file_2.dat 1" ] && output_has "Cluster Failure"'
+
+run_case "$FILE0$FILE1" inventory_null=1
+assert "inventory with NULL sizes: retried, not taken for a wrong size" \
+  '[ "$RC" -eq 0 ] && [ "$(alters)" = "ts_1_data_file_2.dat 1" ] && output_has "has no size (NULL)"'
+
+TEST_WAIT_SECONDS=2 run_case "$FILE0" inventory_down=100000
+assert "inventory unreadable until the deadline: fails with the MySQL error, nothing added" \
+  '[ "$RC" -eq 1 ] && [ -z "$(alters)" ] && output_has "cannot read the ts_1 data files: ERROR 1296"'
+
+run_case "$FILE0" version_down=2
+assert "version unreadable at first: waits, then files added" \
+  '[ "$RC" -eq 0 ] && [ "$(alters)" = "ts_1_data_file_1.dat 1 ts_1_data_file_2.dat 1" ] && output_has "RonDB version not readable"'
 
 run_case "$FILE0" login_fails=3
 assert "root logs in after a few attempts: files added" '[ "$RC" -eq 0 ] && [ -n "$(alters)" ]'

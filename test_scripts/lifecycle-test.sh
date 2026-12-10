@@ -9,12 +9,13 @@ This runs a test suite with the following steps:
 1.  [Test: generate data] Setup cluster A, generate data, verify the default extent size of ts_1
 2.  [Test: replicate from scratch] Setup cluster B, replicate A->B, verify data
 3.  Shut down cluster A
-4.  [Test: create backup] Create backup B from cluster B
-5+6. [Test: restore backup + replicate from primary's backup] Setup cluster C with another extent size, restore backup B, replicate B->C, verify data and that ts_1 has C's extent size
-7.  Shut down cluster B
-8.  [Test: replicate from 3rd party backup] Setup cluster D, restore B, replicate C->D, verify data
-9.  [Test: in-place restore safeguard] Verify in-place restore rejected with existing restore jobs
-10. [Test: in-place restore] In-place restore backup B on cluster D, verify data restored, verify post-backup data gone
+4.  [Test: grow tablespace] Add two data files to B's ts_1 on upgrade, rerun it, verify upgrades shrinking the list or outgrowing the volume are refused
+5.  [Test: create backup] Create backup B from cluster B
+6+7. [Test: restore backup + replicate from primary's backup] Setup cluster C with another extent size and B's data files, restore backup B, replicate B->C, verify data and that ts_1 has C's extent size and data files
+8.  Shut down cluster B
+9.  [Test: replicate from 3rd party backup] Setup cluster D, restore B, replicate C->D, verify data
+10. [Test: in-place restore safeguard] Verify in-place restore rejected with existing restore jobs
+11. [Test: in-place restore] In-place restore backup B on cluster D, verify data restored, verify post-backup data gone
 
 Essentially: A->B->C->D, then in-place restore on D
 EOF
@@ -100,6 +101,61 @@ verifyExtentSize() {
         return 1
     fi
     echo "ts_1 extent size in $namespace is $extentSize"
+}
+
+# verifyDataFiles <namespace> <GiB of each data file, from file 0>
+verifyDataFiles() {
+    local namespace=$1 index=0 sizeGiB expected="" files
+    shift
+    for sizeGiB in "$@"; do
+        expected+="./ts_1_data_file_$index.dat:$((sizeGiB * 1073741824))"$'\n'
+        index=$((index + 1))
+    done
+    files=$(rootMysql "$namespace" <<<"SELECT DISTINCT CONCAT(FILE_NAME, ':', TOTAL_EXTENTS * EXTENT_SIZE) FROM INFORMATION_SCHEMA.FILES WHERE ENGINE = 'ndbcluster' AND TABLESPACE_NAME = 'ts_1' AND FILE_TYPE = 'DATAFILE' ORDER BY 1")
+    if [[ "$files"$'\n' != "$expected" ]]; then
+        printf 'Expected the ts_1 data files in %s to be:\n%sgot:\n%s\n' "$namespace" "$expected" "$files" >&2
+        return 1
+    fi
+    echo "ts_1 data files in $namespace:" $files
+}
+
+rondbPods() {
+    kubectl get pods -n "$1" -l 'rondbService in (mgmd,ndbmtd)' \
+        -o jsonpath='{range .items[*]}{.metadata.name}={.metadata.uid}{"\n"}{end}' | sort
+}
+
+# expectRefusedUpgrade <namespace> <message> [helm args...]: the upgrade must
+# fail with <message> and keep the MGMd and data node pods. With mode=upgrade
+# (Argo CD) the guard Job refuses it, and the message is in the Job's log.
+expectRefusedUpgrade() {
+    local namespace=$1 message=$2 podsBefore out
+    shift 2
+    podsBefore=$(rondbPods "$namespace")
+    if out=$(helm upgrade -i "$namespace" --namespace="$namespace" --reuse-values "$@" . 2>&1); then
+        echo "$out"
+        echo "ERROR: helm upgrade $* should have been refused" >&2
+        return 1
+    fi
+    echo "$out"
+    if [[ "$*" == *mode=upgrade* ]]; then
+        if ! grep -qF "pre-upgrade hooks failed" <<<"$out"; then
+            echo "ERROR: helm upgrade $* was not refused by the guard Job" >&2
+            return 1
+        fi
+        out=$(kubectl -n "$namespace" logs "job/$namespace-rondb-topology-check")
+        echo "$out"
+        # helm uninstall leaves a failed hook Job behind
+        kubectl -n "$namespace" delete "job/$namespace-rondb-topology-check"
+    fi
+    if ! grep -qF -- "$message" <<<"$out"; then
+        echo "ERROR: the refusal of helm upgrade $* does not say: $message" >&2
+        return 1
+    fi
+    if [[ "$(rondbPods "$namespace")" != "$podsBefore" ]]; then
+        echo "ERROR: the refused helm upgrade $* replaced MGMd or data node pods" >&2
+        return 1
+    fi
+    echo "Refused as expected: $message"
 }
 
 # Mostly to check that the replica applier doesn't trip up (the heartbeat will cause further replication)
@@ -203,11 +259,52 @@ helm test -n $CLUSTER_B_NAME $CLUSTER_B_NAME --logs --filter name=verify-data
 stopReplicaAppliers $CLUSTER_B_NAME
 deleteCluster $CLUSTER_A_NAME
 
+###########################
+# [Test: grow tablespace] #
+###########################
+
+# B's ts_1 has file 0 of diskColumnGiB (2 GiB). Raising diskColumnGiB to 4
+# leaves room for two more 1 GiB files on the 30 GiB data node volume. The
+# post-upgrade hook waits for the data node restart, so allow for it.
+growTablespace() {
+    helm upgrade -i $CLUSTER_B_NAME \
+        --namespace=$CLUSTER_B_NAME . \
+        --reuse-values \
+        --timeout 15m \
+        --set "rondbConfig.InitialTablespaceSizeGiB=2" \
+        --set "resources.requests.storage.diskColumnGiB=4" \
+        --set-json 'rondbConfig.InitialTablespaceAdditionalDataFilesGiB=[1,1]'
+}
+growTablespace
+kubectl rollout status statefulset/mysqlds -n "$CLUSTER_B_NAME" --timeout=5m
+verifyDataFiles "$CLUSTER_B_NAME" 2 1 1
+
+# Nothing is missing, so the hook adds nothing
+growTablespace
+kubectl rollout status statefulset/mysqlds -n "$CLUSTER_B_NAME" --timeout=5m
+verifyDataFiles "$CLUSTER_B_NAME" 2 1 1
+
+expectRefusedUpgrade "$CLUSTER_B_NAME" \
+    "rondbConfig.InitialTablespaceAdditionalDataFilesGiB is [1] but must start with [1 1]" \
+    --set-json 'rondbConfig.InitialTablespaceAdditionalDataFilesGiB=[1]'
+expectRefusedUpgrade "$CLUSTER_B_NAME" \
+    "rondbConfig.InitialTablespaceAdditionalDataFilesGiB is [1] but must start with [1 1]" \
+    --set mode=upgrade \
+    --set-json 'rondbConfig.InitialTablespaceAdditionalDataFilesGiB=[1]'
+# 20 GiB besides the disk columns, plus the 3% and 2 GiB filesystem margin
+expectRefusedUpgrade "$CLUSTER_B_NAME" \
+    "volume claim template rondb-ndbmtd requests 30Gi, less than the 31 GiB these values need" \
+    --set "resources.requests.storage.diskColumnGiB=9"
+expectRefusedUpgrade "$CLUSTER_B_NAME" \
+    "volume claim template rondb-ndbmtd requests 30Gi, less than the 31 GiB these values need" \
+    --set mode=upgrade \
+    --set "resources.requests.storage.diskColumnGiB=9"
+
 #########################
 # [Test: create backup] #
 #########################
 
-# Disabling replica appliers on B's first upgrade also restarts its MySQL pod.
+# B's upgrades also restart its MySQL pod.
 kubectl rollout status statefulset/mysqlds -n "$CLUSTER_B_NAME" --timeout=5m
 BACKUP_READER_PASSWORD=$(openssl rand -hex 24)
 rootMysql "$CLUSTER_B_NAME" <<SQL
@@ -251,6 +348,9 @@ helm upgrade -i $CLUSTER_C_NAME \
     --set "clusterSize.minNumRdrs=0" \
     --set-string "restoreFromBackup.backupId=$BACKUP_B_ID" \
     --set "rondbConfig.InitialTablespaceExtentSizeMiB=2" \
+    --set "rondbConfig.InitialTablespaceSizeGiB=2" \
+    --set "resources.requests.storage.diskColumnGiB=4" \
+    --set-json 'rondbConfig.InitialTablespaceAdditionalDataFilesGiB=[1,1]' \
     --set "priorityClass=$CLUSTER_C_NAME" \
     --set "mysql.credentialsSecretName=$MYSQL_SECRET_NAME" \
     --set "mysql.supplyOwnSecret=true" \
@@ -268,6 +368,7 @@ testStability $CLUSTER_C_NAME
 helm test -n $CLUSTER_C_NAME $CLUSTER_C_NAME --logs --filter name=verify-data
 # The restore takes no disk objects from the backup, so ts_1 follows C's values
 verifyExtentSize "$CLUSTER_C_NAME" 2097152
+verifyDataFiles "$CLUSTER_C_NAME" 2 1 1
 
 # Scale down replica appliers directly to avoid helm upgrade, which would
 # trigger the backupId validation check (backupId is still set).
