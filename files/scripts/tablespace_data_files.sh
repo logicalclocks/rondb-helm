@@ -175,7 +175,9 @@ for name in "${!HAVE[@]}"; do
     done
     if [ "$known" != true ]; then
         print_inventory
-        fail "ts_1 has $name, which rondbConfig.InitialTablespaceAdditionalDataFilesGiB does not list"
+        fail "ts_1 has $name, which rondbConfig.InitialTablespaceAdditionalDataFilesGiB does not list:" \
+            "list its size if it is the next ts_1_data_file_<n>.dat, else drop it while it holds no data:" \
+            "ALTER TABLESPACE ts_1 DROP DATAFILE '$name'"
     fi
 done
 
@@ -237,7 +239,7 @@ for i in "${MISSING[@]}"; do
     while true; do
         # --force runs SHOW WARNINGS after a failed ALTER, in the same
         # session: the NDB error code is only among the warnings.
-        out=$(q --force "ALTER TABLESPACE ts_1 ADD DATAFILE '$name' INITIAL_SIZE ${gib}G ENGINE ndbcluster; SHOW WARNINGS") && break
+        out=$(q --force "ALTER TABLESPACE ts_1 ADD DATAFILE '$name' INITIAL_SIZE ${gib}G; SHOW WARNINGS") && break
         # A lost connection can leave the outcome unknown; RonDB has the answer.
         read_inventory
         if [ "${HAVE[$name]:-}" = "${EXPECTED_BYTES[$i]}" ]; then break; fi

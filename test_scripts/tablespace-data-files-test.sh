@@ -255,8 +255,9 @@ assert "a later file without an earlier one: refused, nothing added" \
   '[ "$RC" -eq 1 ] && [ -z "$(alters)" ] && output_has "creation order"'
 
 run_case "$FILE0./extra.dat\t$G\n"
-assert "a file the list does not name: refused, nothing added" \
-  '[ "$RC" -eq 1 ] && [ -z "$(alters)" ] && output_has "ts_1 has extra.dat"'
+assert "a file the list does not name: refused with the DROP DATAFILE statement, nothing added" \
+  '[ "$RC" -eq 1 ] && [ -z "$(alters)" ] && output_has "ts_1 has extra.dat" \
+   && output_has "ALTER TABLESPACE ts_1 DROP DATAFILE '"'"'extra.dat'"'"'"'
 
 run_case "$FILE0$FILE1$FILE2./ts_1_data_file_3.dat\t$G\n"
 assert "a file beyond the list with the chart's naming: refused" \
