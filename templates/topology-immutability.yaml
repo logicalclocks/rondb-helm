@@ -1,20 +1,28 @@
 # Copyright (c) 2024-2026 Hopsworks AB. All rights reserved.
 
-# Enforces clusterSize.numNodeGroups immutability on upgrade — RonDB does
-# not support online add/remove of node groups. Bypass with
-# forceNodeGroupChange=true. Skipped on install and when
-# rondb.isExternallyManaged.
+# Upgrade guard, run before the upgrade changes anything. Skipped on install
+# and when rondb.isExternallyManaged.
+#   - clusterSize.numNodeGroups is immutable: RonDB does not support online
+#     add/remove of node groups. Bypass with forceNodeGroupChange=true.
+#   - The disk data tablespace checks (shared_templates/_tablespace_preflight.tpl,
+#     RONDB-1175), which forceNodeGroupChange does not skip.
 #
 # Dispatched by rondb.canUseLookupFunc:
-#   - Lookup branch (mode auto/unset, default Helm CLI/Flux): counts
-#     node-group-* StatefulSets via `lookup` and fails at render time.
+#   - Lookup branch (mode auto/unset, default Helm CLI/Flux): reads the
+#     cluster via `lookup` and fails at render time.
 #   - Job branch (mode upgrade, ArgoCD convention): renders
-#     SA/Role/RB/Job as a pre-upgrade hook.
+#     SA/Role/RB/Job as a pre-upgrade hook, before the in-place restore
+#     shutdown (-5) and the MGMd Job that publishes config.ini (10).
 
-{{- if and (include "rondb.isUpgrade" .) (not (or (include "rondb.isExternallyManaged" .) .Values.forceNodeGroupChange)) }}
+{{- if and (include "rondb.isUpgrade" .) (not (include "rondb.isExternallyManaged" .)) }}
+{{- $dataFilesGiB := list }}
+{{- range $size := .Values.rondbConfig.InitialTablespaceAdditionalDataFilesGiB }}
+{{- $dataFilesGiB = append $dataFilesGiB (int $size) }}
+{{- end }}
 {{- if include "rondb.canUseLookupFunc" (dict "mode" .Values.mode "global" .Values.global) }}
 
 {{- /* Lookup branch — synchronous fail at render time, no resources. */}}
+{{- if not .Values.forceNodeGroupChange }}
 {{- $expected := int .Values.clusterSize.numNodeGroups }}
 {{- $stsList := lookup "apps/v1" "StatefulSet" .Release.Namespace "" }}
 {{- $existing := 0 }}
@@ -34,6 +42,32 @@
 {{- fail (printf "\n\nERROR: cannot read cluster state during upgrade.\nNo node-group-* StatefulSets visible in namespace %q.\nLikely missing `list statefulsets` RBAC, or template-only render without API access.\nFor ArgoCD/template-only upgrades, set mode: upgrade so the check runs as a Job at apply time.\n" .Release.Namespace) }}
 {{- else if ne $existing $expected }}
 {{- fail (printf "\n\nERROR: clusterSize.numNodeGroups is immutable (deployed=%d, requested=%d).\nRonDB does not support online add/remove of node groups — take a backup, then reinstall with the new topology and restoreFromBackup.backupId set to that backup.\nBypass: --set forceNodeGroupChange=true (DESTRUCTIVE).\n" $existing $expected) }}
+{{- end }}
+{{- end }}
+
+{{- $stsObjects := dict }}
+{{- $pvcObjects := dict }}
+{{- if $dataFilesGiB }}
+{{- range $g := until (int .Values.clusterSize.numNodeGroups) }}
+{{- $stsName := printf "node-group-%d" $g }}
+{{- $sts := lookup "apps/v1" "StatefulSet" $.Release.Namespace $stsName }}
+{{- if $sts }}
+{{- $_ := set $stsObjects $stsName $sts }}
+{{- $template := include "rondb.tablespace.dataFileClaimTemplate" $sts }}
+{{- range $r := until (int $.Values.clusterSize.activeDataReplicas) }}
+{{- $pvcName := printf "%s-%s-%d" $template $stsName $r }}
+{{- $pvc := lookup "v1" "PersistentVolumeClaim" $.Release.Namespace $pvcName }}
+{{- if $pvc }}
+{{- $_ := set $pvcObjects $pvcName $pvc }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $configMap := lookup "v1" "ConfigMap" .Release.Namespace "mgmd-configs" }}
+{{- $refusals := include "rondb.tablespace.preflightErrors" (dict "root" $ "cluster" (dict "sts" $stsObjects "pvc" $pvcObjects "configMap" $configMap)) }}
+{{- if $refusals }}
+{{- fail (printf "\n\nERROR: the upgrade is refused before any change:%s\nSee \"Growing the disk data tablespace\" in the rondb-helm README.\n" $refusals) }}
 {{- end }}
 
 {{- else }}
@@ -63,6 +97,29 @@ rules:
 - apiGroups: ["apps"]
   resources: ["statefulsets"]
   verbs: ["list"]
+- apiGroups: [""]
+  resources: ["configmaps"]
+  verbs: ["get"]
+  resourceNames: ["mgmd-configs"]
+{{- if $dataFilesGiB }}
+- apiGroups: ["apps"]
+  resources: ["statefulsets"]
+  verbs: ["get"]
+  resourceNames:
+{{- range $g := until (int .Values.clusterSize.numNodeGroups) }}
+  - node-group-{{ $g }}
+{{- end }}
+- apiGroups: [""]
+  resources: ["persistentvolumeclaims"]
+  verbs: ["get"]
+  resourceNames:
+{{- range $g := until (int .Values.clusterSize.numNodeGroups) }}
+{{- range $r := until (int $.Values.clusterSize.activeDataReplicas) }}
+  - rondb-ndbmtd-node-group-{{ $g }}-{{ $r }}
+  - rondb-ndbmtd-dc-node-group-{{ $g }}-{{ $r }}
+{{- end }}
+{{- end }}
+{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -118,10 +175,21 @@ spec:
           valueFrom: { fieldRef: { fieldPath: metadata.namespace } }
         - name: EXPECTED
           value: {{ .Values.clusterSize.numNodeGroups | quote }}
+        - name: NUM_NODE_GROUPS
+          value: {{ .Values.clusterSize.numNodeGroups | quote }}
+        - name: ACTIVE_DATA_REPLICAS
+          value: {{ .Values.clusterSize.activeDataReplicas | quote }}
+        - name: DATA_FILES_GIB
+          value: {{ join " " $dataFilesGiB | quote }}
+        - name: REQUIRED_DC_GIB
+          value: {{ include "rondb.ndbmtd.diskColumnComputedGiB" $ | quote }}
+        - name: REQUIRED_SHARED_GIB
+          value: {{ include "rondb.tablespace.sharedVolumeGiB" $ | quote }}
         command: ["/bin/bash", "-c"]
         args:
         - |
           set -euo pipefail
+{{- if not .Values.forceNodeGroupChange }}
 
           # Fail closed on kubectl error; an empty list would otherwise be
           # misread as "no prior topology" and let a destructive upgrade
@@ -138,15 +206,17 @@ spec:
             echo "ERROR: upgrade but no node-group-* StatefulSets visible in $NS — manually deleted? refusing sync" >&2
             exit 1
           fi
-          if [ "$EXISTING" -eq "$EXPECTED" ]; then
-            echo "Topology check passed: $EXPECTED node group(s)"
-            exit 0
-          fi
-          cat >&2 <<EOF
+          if [ "$EXISTING" -ne "$EXPECTED" ]; then
+            cat >&2 <<EOF
           ERROR: clusterSize.numNodeGroups is immutable (deployed=$EXISTING, requested=$EXPECTED).
           RonDB does not support online add/remove of node groups — take a backup, then reinstall with the new topology and restoreFromBackup.backupId set to that backup.
           Bypass: --set forceNodeGroupChange=true (DESTRUCTIVE).
           EOF
-          exit 1
+            exit 1
+          fi
+          echo "Topology check passed: $EXPECTED node group(s)"
+{{- end }}
+
+{{ .Files.Get "files/scripts/tablespace_preflight.sh" | indent 10 }}
 {{- end }}
 {{- end }}
