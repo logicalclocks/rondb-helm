@@ -109,6 +109,9 @@ jobs:
         - name: Tablespace upgrade check tests
           run: ./test_scripts/tablespace-preflight-test.sh
 
+        - name: Tablespace data file hook tests
+          run: ./test_scripts/tablespace-data-files-test.sh
+
         - name: Helm template
           if: always()
           run: |

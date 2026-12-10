@@ -476,6 +476,7 @@ timeoutsMinutes:
   ndbmtdStartupProbe: 240
   restoreNativeBackup: 120
   singleSetupMySQLds: 5
+  tablespaceDataFiles: 120
   waitAllDatanodes: 2
 tls:
   caSecretName: null
