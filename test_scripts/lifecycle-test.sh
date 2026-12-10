@@ -131,6 +131,10 @@ expectRefusedUpgrade() {
     local namespace=$1 message=$2 podsBefore out
     shift 2
     podsBefore=$(rondbPods "$namespace")
+    if [[ -z "$podsBefore" ]]; then
+        echo "ERROR: no MGMd or data node pods in $namespace before helm upgrade $*" >&2
+        return 1
+    fi
     if out=$(helm upgrade -i "$namespace" --namespace="$namespace" --reuse-values "$@" . 2>&1); then
         echo "$out"
         echo "ERROR: helm upgrade $* should have been refused" >&2

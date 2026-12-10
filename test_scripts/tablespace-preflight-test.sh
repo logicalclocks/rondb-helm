@@ -65,12 +65,17 @@ render "$WORK_DIR/job.yaml" -s $GUARD --set mode=upgrade \
   --set-json 'rondbConfig.InitialTablespaceAdditionalDataFilesGiB=[1,1]'
 REQUIRED_DC_GIB=$(job_env "$WORK_DIR/job.yaml" REQUIRED_DC_GIB)
 REQUIRED_SHARED_GIB=$(job_env "$WORK_DIR/job.yaml" REQUIRED_SHARED_GIB)
-# diskColumnGiB 4 + 3% + 2; small.yaml's other content (3 GiB of memory x
-# 2.25 -> 7, redo 4, undo 2 x 4, log) + 4, plus 3% + 2.
+# diskColumnGiB 4 + 3% + 2.
 assert "guard Job gets the dedicated volume size (diskColumnGiB + 3% + 2)" \
   '[ "$REQUIRED_DC_GIB" = 6 ]'
-assert "guard Job gets the shared volume size" \
-  '[ "$REQUIRED_SHARED_GIB" -gt 23 ] && [ "$REQUIRED_SHARED_GIB" -lt 40 ]'
+# The shared size is the smallest ndbmtdGiB a fresh install of these values
+# accepts, so that a restore with the grown size renders.
+install_accepts() { # <ndbmtdGiB>
+  render "$WORK_DIR/install_$1.yaml" --set "resources.requests.storage.ndbmtdGiB=$1" \
+    --set-json 'rondbConfig.InitialTablespaceAdditionalDataFilesGiB=[1,1]'
+}
+assert "guard Job gets the shared volume size, the smallest a fresh install accepts" \
+  'install_accepts "$REQUIRED_SHARED_GIB" && ! install_accepts "$((REQUIRED_SHARED_GIB - 1))"'
 assert "guard Job gets the additional sizes" \
   '[ "$(job_env "$WORK_DIR/job.yaml" DATA_FILES_GIB)" = "1 1" ]'
 assert "guard Job may read the data node claims of both layouts, by name" \

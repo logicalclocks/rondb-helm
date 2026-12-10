@@ -28,12 +28,17 @@ number of bytes with a binary or decimal suffix up to T. */}}
 {{- end }}
 
 {{- /* GiB the shared data node volume needs when it holds the data files: the
-same 3% + 2 GiB margin as the dedicated volume, taken from the content. That
-is at most the margin the install check takes from ndbmtdGiB, so values a
-cluster was installed with pass. */}}
+smallest ndbmtdGiB the install check of rondb.ndbmtd.storageSize accepts,
+content + 3% of the volume + 2 GiB, so that a restore into a new cluster with
+the grown size passes. The iteration reaches that fixed point within a few
+rounds: each round adds 3% of the previous round's increase. */}}
 {{- define "rondb.tablespace.sharedVolumeGiB" -}}
 {{- $contentGiB := add (include "rondb.ndbmtd.nonDiskColumnGiB" . | int) (int .Values.resources.requests.storage.diskColumnGiB) }}
-{{- add $contentGiB (div (mul $contentGiB 3) 100) 2 }}
+{{- $volumeGiB := add $contentGiB 2 }}
+{{- range until 8 }}
+{{- $volumeGiB = add $contentGiB (div (mul $volumeGiB 3) 100) 2 }}
+{{- end }}
+{{- $volumeGiB }}
 {{- end }}
 
 {{- /* One "- <refusal>" line per refused check, nothing when the upgrade may

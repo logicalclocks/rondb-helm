@@ -122,7 +122,11 @@ its initial start with `ts_1_data_file_0.dat`, sized by
 `resources.requests.storage.diskColumnGiB`), plus one file per entry of
 `rondbConfig.InitialTablespaceAdditionalDataFilesGiB`, named
 `ts_1_data_file_1.dat` and up. File 0 and the listed files must fit within
-`diskColumnGiB`, or the render fails. Each entry is at most 16384 GiB.
+`diskColumnGiB`, or the render fails. Each entry is at most 16383 GiB. The
+`InitialTablespace` line of `config.ini`, file 0 and the list, is at most 511
+characters, which holds 18 files of up to 9 GiB and fewer larger ones: RonDB
+reports only that much of it, and the upgrade Job compares it to see that every
+data node restarted.
 
 To grow a running cluster:
 
@@ -144,7 +148,8 @@ To grow a running cluster:
    `node-group-<g>` StatefulSet with the larger volume claim template: save its
    manifest, delete it with `--cascade=orphan` and create it again from the
    edited manifest with `kubectl create`, before the upgrade. The running pods
-   stay; the upgrade refuses while a `node-group-<g>` StatefulSet is missing. The
+   stay; the upgrade refuses while a `node-group-<g>` StatefulSet is missing,
+   unless `forceNodeGroupChange` skips that check. The
    [RonDB documentation](https://docs.rondb.com/rondb_helm/#growing-the-disk-data-tablespace)
    gives the commands. Argo CD renders without reading the cluster, so there
    also set `diskColumnVolumeGiB` (or `ndbmtdGiB` for the shared volume) to the
@@ -184,7 +189,9 @@ for a hook Job only up to `--timeout` (5 minutes by default), and Flux up to the
 HelmRelease's `spec.upgrade.timeout` (else `spec.timeout`). Under Argo CD the
 Job is a PostSync hook: it runs on every sync of the whole application while the
 list is not empty, reading the files once when none is missing. A sync of
-selected resources skips hooks.
+selected resources skips hooks. Argo CD renders the chart as an install unless
+`mode` (or `global._hopsworks.mode`) is `upgrade`: set it once the cluster is
+installed, or a sync publishes the list without the checks and adds no file.
 
 A restore into a new cluster creates `ts_1` from that cluster's values, not from
 the backup: give it the same file values, or a `ts_1` at least as large. The

@@ -40,17 +40,43 @@ render() { # <output-file> [helm args...]
     || { echo "helm template failed:"; tail -5 "$out.err"; exit 1; }
 }
 has_hook() { grep -q "name: rondb-tablespace-data-files" "$1"; }
+# job_doc <rendered-file>: the Job's own manifest, so that another Job cannot
+# satisfy an assertion.
+job_doc() {
+  python3 -I -c 'import sys; print("".join(d for d in open(sys.argv[1]).read().split("\n---\n") if "kind: Job" in d and "  name: rondb-tablespace-data-files\n" in d))' "$1"
+}
 
 echo "Part 1 - rendering"
 
 render "$WORK_DIR/hook.yaml" --set mode=upgrade \
   --set-json 'rondbConfig.InitialTablespaceAdditionalDataFilesGiB=[1,1]'
+job_doc "$WORK_DIR/hook.yaml" > "$WORK_DIR/job.yaml"
 assert "upgrade with a list: the Job is a post-upgrade hook, weight 5" \
-  'has_hook "$WORK_DIR/hook.yaml" && grep -q "\"helm.sh/hook\": *post-upgrade" "$WORK_DIR/hook.yaml" && grep -q "\"helm.sh/hook-weight\": *\"5\"" "$WORK_DIR/hook.yaml"'
+  'grep -q "\"helm.sh/hook\": *post-upgrade" "$WORK_DIR/job.yaml" && grep -q "\"helm.sh/hook-weight\": *\"5\"" "$WORK_DIR/job.yaml"'
 assert "a successful Job is deleted, a failed one kept for its log" \
-  'grep -q "hook-delete-policy\": *before-hook-creation,hook-succeeded" "$WORK_DIR/hook.yaml"'
+  'grep -q "hook-delete-policy\": *before-hook-creation,hook-succeeded" "$WORK_DIR/job.yaml"'
 assert "the Job's pod may reach RonDB as the setup Jobs do" \
-  'grep -q "rondbService: setup-mysqld" "$WORK_DIR/hook.yaml"'
+  'grep -q "rondbService: setup-mysqld" "$WORK_DIR/job.yaml"'
+
+# 18 files of 1 GiB make a 489-character InitialTablespace value, 19 make 514.
+ones() { python3 -I -c 'import sys; print([1] * int(sys.argv[1]))' "$1"; }
+render_list() { # <output-file> <list>
+  helm template t "$CHART" --values "$CHART/values/minikube/small.yaml" \
+    --set rondbConfig.InitialTablespaceSizeGiB=2 \
+    --set resources.requests.storage.diskColumnGiB=100 \
+    --set resources.requests.storage.ndbmtdGiB=200 \
+    --set-json "rondbConfig.InitialTablespaceAdditionalDataFilesGiB=$2" > "$1" 2> "$1.err"
+}
+value_length() { # <rendered-file>
+  local prefix='InitialTablespace=' line
+  line=$(grep -o "${prefix}name=[^\"\\\\]*" "$1" | head -1)
+  echo $(( ${#line} - ${#prefix} ))
+}
+render_list "$WORK_DIR/long.yaml" "$(ones 18)" || true
+assert "a 489-character InitialTablespace value renders" \
+  '[ -s "$WORK_DIR/long.yaml" ] && [ "$(value_length "$WORK_DIR/long.yaml")" = 489 ]'
+assert "a value longer than the 511 characters RonDB reports is refused" \
+  '! render_list "$WORK_DIR/too_long.yaml" "$(ones 19)" && grep -q "InitialTablespace value of config.ini 514 characters long, more than 511" "$WORK_DIR/too_long.yaml.err"'
 
 render "$WORK_DIR/empty.yaml" --set mode=upgrade
 assert "upgrade without a list: no Job" '! has_hook "$WORK_DIR/empty.yaml"'
