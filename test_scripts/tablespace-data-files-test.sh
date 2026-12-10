@@ -58,26 +58,6 @@ assert "a successful Job is deleted, a failed one kept for its log" \
 assert "the Job's pod may reach RonDB as the setup Jobs do" \
   'grep -q "rondbService: setup-mysqld" "$WORK_DIR/job.yaml"'
 
-# 18 files of 1 GiB make a 489-character InitialTablespace value, 19 make 514.
-ones() { python3 -I -c 'import sys; print([1] * int(sys.argv[1]))' "$1"; }
-render_list() { # <output-file> <list>
-  helm template t "$CHART" --values "$CHART/values/minikube/small.yaml" \
-    --set rondbConfig.InitialTablespaceSizeGiB=2 \
-    --set resources.requests.storage.diskColumnGiB=100 \
-    --set resources.requests.storage.ndbmtdGiB=200 \
-    --set-json "rondbConfig.InitialTablespaceAdditionalDataFilesGiB=$2" > "$1" 2> "$1.err"
-}
-value_length() { # <rendered-file>
-  local prefix='InitialTablespace=' line
-  line=$(grep -o "${prefix}name=[^\"\\\\]*" "$1" | head -1)
-  echo $(( ${#line} - ${#prefix} ))
-}
-render_list "$WORK_DIR/long.yaml" "$(ones 18)" || true
-assert "a 489-character InitialTablespace value renders" \
-  '[ -s "$WORK_DIR/long.yaml" ] && [ "$(value_length "$WORK_DIR/long.yaml")" = 489 ]'
-assert "a value longer than the 511 characters RonDB reports is refused" \
-  '! render_list "$WORK_DIR/too_long.yaml" "$(ones 19)" && grep -q "InitialTablespace value of config.ini 514 characters long, more than 511" "$WORK_DIR/too_long.yaml.err"'
-
 render "$WORK_DIR/empty.yaml" --set mode=upgrade
 assert "upgrade without a list: no Job" '! has_hook "$WORK_DIR/empty.yaml"'
 render "$WORK_DIR/install.yaml" --set-json 'rondbConfig.InitialTablespaceAdditionalDataFilesGiB=[1,1]'
@@ -280,8 +260,8 @@ assert "a listed file of another size: refused, nothing added" \
   '[ "$RC" -eq 1 ] && [ -z "$(alters)" ] && output_has "cannot be resized"'
 
 run_case "$FILE0$FILE2"
-assert "a later file without an earlier one: refused, nothing added" \
-  '[ "$RC" -eq 1 ] && [ -z "$(alters)" ] && output_has "creation order"'
+assert "a later file without an earlier one: the earlier one added" \
+  '[ "$RC" -eq 0 ] && [ "$(alters)" = "ts_1_data_file_1.dat 1" ]'
 
 run_case "$FILE0./extra.dat\t$G\n"
 assert "a file the list does not name: refused with the DROP DATAFILE statement, nothing added" \
@@ -345,14 +325,9 @@ assert "version unreadable at first: waits, then files added" \
 run_case "$FILE0" login_fails=3
 assert "root logs in after a few attempts: files added" '[ "$RC" -eq 0 ] && [ -n "$(alters)" ]'
 
-echo "2026-12-10T10:00:00Z 0 [ERROR] Failed to allocate nodeid for API at 10.0.0.9. Returned error: 'No free node id found for mysqld(API).'" > "$DATA/mysql/t.err"
 TEST_WAIT_SECONDS=2 run_case "$FILE0" login_fails=always
-assert "no API slot until the deadline: says so and names EmptyApiSlots" \
-  '[ "$RC" -eq 1 ] && output_has "No free node id" && output_has "rondbConfig.EmptyApiSlots"'
-rm -f "$DATA/mysql/t.err"
-TEST_WAIT_SECONDS=2 run_case "$FILE0" login_fails=always
-assert "root never logs in, slot not the cause: no EmptyApiSlots advice" \
-  '[ "$RC" -eq 1 ] && output_has "root could not log in" && ! output_has "EmptyApiSlots"'
+assert "root never logs in: fails pointing at the MySQLd log, nothing added" \
+  '[ "$RC" -eq 1 ] && [ -z "$(alters)" ] && output_has "root could not log in"'
 
 echo
 echo "passed: $PASS  failed: $FAIL"

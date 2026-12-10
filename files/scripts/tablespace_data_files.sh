@@ -98,12 +98,8 @@ MYSQL_ERRORS=$(mktemp)
 # until it ends, so keep waiting until the deadline.
 log "Waiting for the cluster's stored users"
 until q "SELECT 1" > /dev/null 2>&1; do
-    if [ "$SECONDS" -ge "$DEADLINE" ]; then
-        if grep -qs "No free node id" "$MYSQLD_DATA_DIR"/*.err; then
-            fail "the MySQLd got no API slot within $((WAIT_SECONDS / 60)) minutes (\"No free node id\"): raise rondbConfig.EmptyApiSlots, or wait for the other Jobs using one to end, and run the upgrade again"
-        fi
-        fail "root could not log in within $((WAIT_SECONDS / 60)) minutes; see the MySQLd log in $MYSQLD_DATA_DIR"
-    fi
+    [ "$SECONDS" -lt "$DEADLINE" ] \
+        || fail "root could not log in within $((WAIT_SECONDS / 60)) minutes; see the MySQLd log in $MYSQLD_DATA_DIR"
     sleep 5
 done
 
@@ -171,9 +167,6 @@ for ((i = 1; i < ${#EXPECTED_NAMES[@]}; i++)); do
     elif [ "${HAVE[$name]}" != "${EXPECTED_BYTES[$i]}" ]; then
         print_inventory
         fail "$name holds ${HAVE[$name]} bytes, the values give it ${EXPECTED_BYTES[$i]}: a data file cannot be resized"
-    elif [ "${#MISSING[@]}" -gt 0 ]; then
-        print_inventory
-        fail "$name exists but ${EXPECTED_NAMES[${MISSING[0]}]} does not: list the files in their creation order"
     fi
 done
 for name in "${!HAVE[@]}"; do
@@ -194,7 +187,9 @@ if [ "${#MISSING[@]}" -eq 0 ]; then
     exit 0
 fi
 
-# ndbinfo.config_values reports a string parameter in up to 511 bytes.
+# ndbinfo.config_values reports a string parameter in up to 511 bytes. A list
+# that changes only past them looks unchanged here; the status and version
+# checks and the 711 retry below then cover the restart.
 WANT_DIRECTIVE=${DIRECTIVE:0:511}
 NODE_STATE_SQL="SELECT n.node_id, n.status, IFNULL(p.node_version, ''), IFNULL(v.config_value, '')
   FROM ndbinfo.nodes n

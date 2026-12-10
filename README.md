@@ -122,11 +122,7 @@ its initial start with `ts_1_data_file_0.dat`, sized by
 `resources.requests.storage.diskColumnGiB`), plus one file per entry of
 `rondbConfig.InitialTablespaceAdditionalDataFilesGiB`, named
 `ts_1_data_file_1.dat` and up. File 0 and the listed files must fit within
-`diskColumnGiB`, or the render fails. Each entry is at most 16383 GiB. The
-`InitialTablespace` line of `config.ini`, file 0 and the list, is at most 511
-characters, which holds 18 files of up to 9 GiB and fewer larger ones: RonDB
-reports only that much of it, and the upgrade Job compares it to see that every
-data node restarted.
+`diskColumnGiB`, or the render fails. Each entry is at most 16383 GiB.
 
 To grow a running cluster:
 
