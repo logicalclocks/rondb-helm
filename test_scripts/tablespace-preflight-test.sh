@@ -5,11 +5,9 @@
 # Tests for the disk data tablespace upgrade checks (RONDB-1175). Needs helm,
 # bash and python3; no cluster.
 #
-# Part 1 — rendering: where the checks run and what the guard Job gets.
-# Part 2 — one fixture matrix through both branches: the render-time helper
-#   rondb.tablespace.preflightErrors, given the objects lookup would return,
-#   and the guard Job's script (files/scripts/tablespace_preflight.sh) against
-#   a fake kubectl serving the same objects. Both must refuse the same way.
+# Part 1 — rendering: where the checks run and the volume sizes they need.
+# Part 2 — a fixture matrix through the render-time helper
+#   rondb.tablespace.preflightErrors, given the objects lookup would return.
 #
 # Values: small.yaml with 2 node groups x 2 active replicas, file 0 2 GiB,
 # diskColumnGiB 4, so the additional files may add up to 2 GiB.
@@ -42,52 +40,31 @@ render() { # <output-file> [helm args...]; exit status of helm template
 
 GUARD=templates/topology-immutability.yaml
 
-# job_env <rendered-file> <name>: the value of an env var of the guard Job.
-job_env() {
-  awk -v name="$2" '
-    $0 ~ "^        - name: " name "$" {getline; sub(/^ *value: */, ""); gsub(/"/, ""); print; exit}
-  ' "$1"
-}
-
-# extract_script <rendered-file>: the guard Job's bash script, dedented.
-extract_script() {
-  awk '
-    /^      - name: check$/ {incheck=1; next}
-    incheck && /^        - \|/ {inscript=1; next}
-    inscript && (/^          / || /^ *$/) {print substr($0, 11); next}
-    inscript {exit}
-  ' "$1"
-}
-
 echo "Part 1 - rendering"
 
-render "$WORK_DIR/job.yaml" -s $GUARD --set mode=upgrade \
+# The volume sizes the checks require, through a template in the chart copy.
+cat > "$CHART/templates/zz_required_sizes.yaml" <<'TPL'
+# dc={{ include "rondb.ndbmtd.diskColumnComputedGiB" . }} shared={{ include "rondb.tablespace.sharedVolumeGiB" . }}
+TPL
+render "$WORK_DIR/sizes.yaml" -s templates/zz_required_sizes.yaml \
   --set-json 'rondbConfig.InitialTablespaceAdditionalDataFilesGiB=[1,1]'
-REQUIRED_DC_GIB=$(job_env "$WORK_DIR/job.yaml" REQUIRED_DC_GIB)
-REQUIRED_SHARED_GIB=$(job_env "$WORK_DIR/job.yaml" REQUIRED_SHARED_GIB)
+REQUIRED_DC_GIB=$(sed -n 's/^# dc=\([0-9]*\) .*/\1/p' "$WORK_DIR/sizes.yaml")
+REQUIRED_SHARED_GIB=$(sed -n 's/^# dc=[0-9]* shared=\([0-9]*\)$/\1/p' "$WORK_DIR/sizes.yaml")
 # diskColumnGiB 4 + 3% + 2.
-assert "guard Job gets the dedicated volume size (diskColumnGiB + 3% + 2)" \
-  '[ "$REQUIRED_DC_GIB" = 6 ]'
+assert "dedicated volume size is diskColumnGiB + 3% + 2" '[ "$REQUIRED_DC_GIB" = 6 ]'
 # The shared size is the smallest ndbmtdGiB a fresh install of these values
 # accepts, so that a restore with the grown size renders.
 install_accepts() { # <ndbmtdGiB>
   render "$WORK_DIR/install_$1.yaml" --set "resources.requests.storage.ndbmtdGiB=$1" \
     --set-json 'rondbConfig.InitialTablespaceAdditionalDataFilesGiB=[1,1]'
 }
-assert "guard Job gets the shared volume size, the smallest a fresh install accepts" \
+assert "shared volume size is the smallest a fresh install accepts" \
   'install_accepts "$REQUIRED_SHARED_GIB" && ! install_accepts "$((REQUIRED_SHARED_GIB - 1))"'
-assert "guard Job gets the additional sizes" \
-  '[ "$(job_env "$WORK_DIR/job.yaml" DATA_FILES_GIB)" = "1 1" ]'
-assert "guard Job may read the data node claims of both layouts, by name" \
-  'grep -q "^  - rondb-ndbmtd-dc-node-group-1-1$" "$WORK_DIR/job.yaml" && grep -q "^  - rondb-ndbmtd-node-group-0-0$" "$WORK_DIR/job.yaml"'
 
-render "$WORK_DIR/job_empty.yaml" -s $GUARD --set mode=upgrade
-assert "empty list: the guard Job reads mgmd-configs only, no claims or StatefulSets by name" \
-  'grep -q "resourceNames: \[\"mgmd-configs\"\]" "$WORK_DIR/job_empty.yaml" && ! grep -q persistentvolumeclaims "$WORK_DIR/job_empty.yaml"'
-
-render "$WORK_DIR/job_force.yaml" -s $GUARD --set mode=upgrade --set forceNodeGroupChange=true
-assert "forceNodeGroupChange: the guard Job still runs, without the node group count" \
-  'grep -q "Tablespace checks passed" "$WORK_DIR/job_force.yaml" && ! grep -q "Topology check passed" "$WORK_DIR/job_force.yaml"'
+render "$WORK_DIR/job.yaml" -s $GUARD --set mode=upgrade \
+  --set-json 'rondbConfig.InitialTablespaceAdditionalDataFilesGiB=[1,1]'
+assert "mode=upgrade (no lookup): the guard Job counts node groups only" \
+  'grep -q "Topology check passed" "$WORK_DIR/job.yaml" && ! grep -q -e persistentvolumeclaims -e mgmd-configs "$WORK_DIR/job.yaml"'
 
 # Offline, lookup returns nothing: the lookup branch must refuse, also with
 # forceNodeGroupChange, which skips only the node group count.
@@ -101,43 +78,7 @@ fi
 render "$WORK_DIR/install.yaml" --set-json 'rondbConfig.InitialTablespaceAdditionalDataFilesGiB=[1,1]'
 assert "install: no guard" '! grep -q "rondb-topology-check" "$WORK_DIR/install.yaml"'
 
-echo "Part 2 - one fixture matrix, both branches"
-
-# The fake kubectl serves the fixture's objects for the jsonpath queries the
-# guard Job's script makes; "forbidden" lists kind/name pairs it refuses.
-cat > "$WORK_DIR/fake_kubectl.py" <<'FAKE'
-import json, os, sys
-args = sys.argv[1:]
-fixture = json.load(open(os.environ["FIXTURE"]))
-i = args.index("get")
-kind = args[i + 1]
-name = args[i + 2] if len(args) > i + 2 and not args[i + 2].startswith("-") else None
-plural = {"sts": "statefulsets.apps", "statefulset": "statefulsets.apps",
-          "persistentvolumeclaim": "persistentvolumeclaims", "configmap": "configmaps"}[kind]
-if name is None:
-    for sts in fixture["sts"]:
-        print(sts)
-    sys.exit(0)
-if f"{kind}/{name}" in fixture.get("forbidden", []):
-    sys.stderr.write(f'Error from server (Forbidden): {plural} "{name}" is forbidden: no access\n')
-    sys.exit(1)
-obj = {"statefulset": fixture["sts"], "persistentvolumeclaim": fixture["pvc"],
-       "configmap": {"mgmd-configs": fixture["configMap"]} if fixture["configMap"] is not None else {}}[kind].get(name)
-if obj is None:
-    sys.stderr.write(f'Error from server (NotFound): {plural} "{name}" not found\n')
-    sys.exit(1)
-if kind == "statefulset":
-    print(obj["spec"].get("replicas", ""))
-    for t in obj["spec"].get("volumeClaimTemplates", []):
-        print(f'{t["metadata"]["name"]}={t["spec"]["resources"]["requests"].get("storage", "")}')
-elif kind == "persistentvolumeclaim":
-    sys.stdout.write(obj.get("status", {}).get("capacity", {}).get("storage", ""))
-else:
-    sys.stdout.write(obj.get("data", {}).get("config.ini", ""))
-FAKE
-mkdir -p "$WORK_DIR/bin"
-printf '#!/bin/bash\nexec python3 -I %q "$@"\n' "$WORK_DIR/fake_kubectl.py" > "$WORK_DIR/bin/kubectl"
-chmod +x "$WORK_DIR/bin/kubectl"
+echo "Part 2 - fixture matrix"
 
 # The render-time helper on the fixture, through a template in the chart copy.
 cat > "$CHART/templates/zz_preflight_fixture.yaml" <<'TPL'
@@ -168,7 +109,7 @@ def config(directive):
     return {"data": {"config.ini": f"[ndbd default]\nNoOfReplicas=3\n\n{directive}\n\n[ndb_mgmd]\n"}}
 
 base = {
-    "list": [1, 1], "force": False, "expect": "",
+    "list": [1, 1], "expect": "",
     "sts": {f"node-group-{g}": sts(2, ("rondb-ndbmtd", f"{shared}Gi")) for g in range(2)},
     "pvc": {f"rondb-ndbmtd-node-group-{g}-{r}": pvc(f"{shared}Gi") for g in range(2) for r in range(2)},
     "configMap": config("InitialTablespace=name=ts_1;extent_size=1M;ts_1_data_file_0.dat:2G"),
@@ -221,8 +162,6 @@ case("dedicated claim template too small", "StatefulSet node-group-1: volume cla
      sts=s, pvc=dedicated_pvc)
 s = copy.deepcopy(base["sts"]); del s["node-group-1"]
 case("node group without a StatefulSet", sts=s)
-case("forceNodeGroupChange with a claim too small", "PVC rondb-ndbmtd-node-group-1-1 holds",
-     force=True, pvc_1_1=pvc(f"{shared - 1}Gi"))
 case("empty list skips the volume checks", list=[], pvc_0_0=pvc("1Gi"))
 case("shortened list", "is [1] but must start with [1 1]", list=[1],
      configMap=config("InitialTablespace=name=ts_1;extent_size=1M;ts_1_data_file_0.dat:2G;ts_1_data_file_1.dat:1G;ts_1_data_file_2.dat:1G"))
@@ -246,16 +185,10 @@ case("another tablespace", "ConfigMap mgmd-configs: cannot parse the InitialTabl
 case("two refusals at once", "PVC rondb-ndbmtd-node-group-0-0 holds", list=[1],
      pvc_0_0=pvc("1Gi"),
      configMap=config("InitialTablespace=name=ts_1;extent_size=1M;ts_1_data_file_0.dat:2G;ts_1_data_file_1.dat:1G;ts_1_data_file_2.dat:1G"))
-case("forbidden claim (guard Job only)", "PVC rondb-ndbmtd-node-group-1-0 cannot be read", forbidden=["persistentvolumeclaim/rondb-ndbmtd-node-group-1-0"])
-case("forbidden ConfigMap (guard Job only)", "ConfigMap mgmd-configs cannot be read", forbidden=["configmap/mgmd-configs"])
 
 for i, c in enumerate(cases):
     json.dump(c, open(os.path.join(out, f"{i:02d}.json"), "w"))
 CASES
-
-extract_script "$WORK_DIR/job.yaml" > "$WORK_DIR/guard.sh"
-extract_script "$WORK_DIR/job_force.yaml" > "$WORK_DIR/guard_force.sh"
-assert "guard Job script extracted" '[ -s "$WORK_DIR/guard.sh" ] && [ -s "$WORK_DIR/guard_force.sh" ]'
 
 # field <case-file> <key>: a top-level field of a case.
 field() {
@@ -266,49 +199,19 @@ for case_file in "$WORK_DIR"/cases/*.json; do
   name=$(field "$case_file" name)
   expect=$(field "$case_file" expect)
   list=$(field "$case_file" list)
-  force=$(field "$case_file" force)
-  json_list="[${list// /,}]"
-  failed_before=$FAIL
-
-  # Render-time helper. Cases about kubectl errors have no lookup
-  # counterpart: lookup returns nothing for a forbidden object.
-  helper_refusals=""
-  if [[ $name != *"(guard Job only)"* ]]; then
-    cp "$case_file" "$CHART/preflight_fixture.json"
-    if render "$WORK_DIR/helper.yaml" -s templates/zz_preflight_fixture.yaml \
-        --set-json "rondbConfig.InitialTablespaceAdditionalDataFilesGiB=$json_list"; then
-      helper_refusals=$(grep '^# - ' "$WORK_DIR/helper.yaml" | sed 's/^# //' || true)
-    else
-      helper_refusals="helm template failed: $(tail -1 "$WORK_DIR/helper.yaml.err")"
-    fi
-  fi
-
-  # Guard Job script.
-  script="$WORK_DIR/guard.sh"
-  if [ "$force" = True ]; then script="$WORK_DIR/guard_force.sh"; fi
-  rc=0
-  env PATH="$WORK_DIR/bin:$PATH" FIXTURE="$case_file" NS=test EXPECTED=$(python3 -I -c 'import json, sys; print(len(json.load(open(sys.argv[1]))["sts"]))' "$case_file") \
-      NUM_NODE_GROUPS=2 ACTIVE_DATA_REPLICAS=2 DATA_FILES_GIB="$list" \
-      REQUIRED_DC_GIB="$REQUIRED_DC_GIB" REQUIRED_SHARED_GIB="$REQUIRED_SHARED_GIB" \
-      bash "$script" > "$WORK_DIR/guard.log" 2>&1 || rc=$?
-  job_refusals=$(grep '^- ' "$WORK_DIR/guard.log" || true)
-
-  if [ -z "$expect" ]; then
-    assert "$name: both pass" \
-      '[ -z "$helper_refusals" ] && [ "$rc" -eq 0 ] && [ -z "$job_refusals" ]'
-  elif [[ $name == *"(guard Job only)"* ]]; then
-    assert "$name: refused" \
-      '[ "$rc" -eq 1 ] && grep -qF -- "$expect" <<< "$job_refusals"'
+  cp "$case_file" "$CHART/preflight_fixture.json"
+  if render "$WORK_DIR/helper.yaml" -s templates/zz_preflight_fixture.yaml \
+      --set-json "rondbConfig.InitialTablespaceAdditionalDataFilesGiB=[${list// /,}]"; then
+    refusals=$(grep '^# - ' "$WORK_DIR/helper.yaml" | sed 's/^# //' || true)
   else
-    # The Job can tell a missing object from a forbidden one, lookup cannot.
-    normalized=$(sed 's/: not found, or not readable by this Helm user$/: not found/' <<< "$helper_refusals")
-    assert "$name: both refuse alike" \
-      '[ "$rc" -eq 1 ] && grep -qF -- "$expect" <<< "$job_refusals" && [ "$normalized" = "$job_refusals" ]'
+    refusals="helm template failed: $(tail -1 "$WORK_DIR/helper.yaml.err")"
   fi
-  if [ "$FAIL" -gt "$failed_before" ]; then
-    echo "    helper: $helper_refusals"
-    echo "    guard Job (exit $rc): $(cat "$WORK_DIR/guard.log")"
+  if [ -z "$expect" ]; then
+    assert "$name: passes" '[ -z "$refusals" ]'
+  else
+    assert "$name: refused" 'grep -qF -- "$expect" <<< "$refusals"'
   fi
+  [ "$FAIL" -eq 0 ] || [ -z "$refusals" ] || echo "    refusals: $refusals"
 done
 rm -f "$CHART/preflight_fixture.json"
 

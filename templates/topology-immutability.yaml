@@ -5,14 +5,14 @@
 #   - clusterSize.numNodeGroups is immutable: RonDB does not support online
 #     add/remove of node groups. Bypass with forceNodeGroupChange=true.
 #   - The disk data tablespace checks (shared_templates/_tablespace_preflight.tpl,
-#     RONDB-1175), which forceNodeGroupChange does not skip.
+#     RONDB-1175), which forceNodeGroupChange does not skip. They need lookup;
+#     without it the post-upgrade Job checks the files it finds instead.
 #
 # Dispatched by rondb.canUseLookupFunc:
 #   - Lookup branch (mode auto/unset, default Helm CLI/Flux): reads the
 #     cluster via `lookup` and fails at render time.
 #   - Job branch (mode upgrade, ArgoCD convention): renders
-#     SA/Role/RB/Job as a pre-upgrade hook, before the in-place restore
-#     shutdown (-5) and the MGMd Job that publishes config.ini (10).
+#     SA/Role/RB/Job as a pre-upgrade hook that counts the node groups.
 
 {{- if and (include "rondb.isUpgrade" .) (not (include "rondb.isExternallyManaged" .)) }}
 {{- $dataFilesGiB := list }}
@@ -70,7 +70,7 @@
 {{- fail (printf "\n\nERROR: the upgrade is refused before any change:%s\nSee \"Growing the disk data tablespace\" in the rondb-helm README.\n" $refusals) }}
 {{- end }}
 
-{{- else }}
+{{- else if not .Values.forceNodeGroupChange }}
 
 {{- /* Job branch — pre-upgrade hook for ArgoCD. */}}
 ---
@@ -97,29 +97,6 @@ rules:
 - apiGroups: ["apps"]
   resources: ["statefulsets"]
   verbs: ["list"]
-- apiGroups: [""]
-  resources: ["configmaps"]
-  verbs: ["get"]
-  resourceNames: ["mgmd-configs"]
-{{- if $dataFilesGiB }}
-- apiGroups: ["apps"]
-  resources: ["statefulsets"]
-  verbs: ["get"]
-  resourceNames:
-{{- range $g := until (int .Values.clusterSize.numNodeGroups) }}
-  - node-group-{{ $g }}
-{{- end }}
-- apiGroups: [""]
-  resources: ["persistentvolumeclaims"]
-  verbs: ["get"]
-  resourceNames:
-{{- range $g := until (int .Values.clusterSize.numNodeGroups) }}
-{{- range $r := until (int $.Values.clusterSize.activeDataReplicas) }}
-  - rondb-ndbmtd-node-group-{{ $g }}-{{ $r }}
-  - rondb-ndbmtd-dc-node-group-{{ $g }}-{{ $r }}
-{{- end }}
-{{- end }}
-{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -175,21 +152,10 @@ spec:
           valueFrom: { fieldRef: { fieldPath: metadata.namespace } }
         - name: EXPECTED
           value: {{ .Values.clusterSize.numNodeGroups | quote }}
-        - name: NUM_NODE_GROUPS
-          value: {{ .Values.clusterSize.numNodeGroups | quote }}
-        - name: ACTIVE_DATA_REPLICAS
-          value: {{ .Values.clusterSize.activeDataReplicas | quote }}
-        - name: DATA_FILES_GIB
-          value: {{ join " " $dataFilesGiB | quote }}
-        - name: REQUIRED_DC_GIB
-          value: {{ include "rondb.ndbmtd.diskColumnComputedGiB" $ | quote }}
-        - name: REQUIRED_SHARED_GIB
-          value: {{ include "rondb.tablespace.sharedVolumeGiB" $ | quote }}
         command: ["/bin/bash", "-c"]
         args:
         - |
           set -euo pipefail
-{{- if not .Values.forceNodeGroupChange }}
 
           # Fail closed on kubectl error; an empty list would otherwise be
           # misread as "no prior topology" and let a destructive upgrade
@@ -206,17 +172,15 @@ spec:
             echo "ERROR: upgrade but no node-group-* StatefulSets visible in $NS — manually deleted? refusing sync" >&2
             exit 1
           fi
-          if [ "$EXISTING" -ne "$EXPECTED" ]; then
-            cat >&2 <<EOF
+          if [ "$EXISTING" -eq "$EXPECTED" ]; then
+            echo "Topology check passed: $EXPECTED node group(s)"
+            exit 0
+          fi
+          cat >&2 <<EOF
           ERROR: clusterSize.numNodeGroups is immutable (deployed=$EXISTING, requested=$EXPECTED).
           RonDB does not support online add/remove of node groups — take a backup, then reinstall with the new topology and restoreFromBackup.backupId set to that backup.
           Bypass: --set forceNodeGroupChange=true (DESTRUCTIVE).
           EOF
-            exit 1
-          fi
-          echo "Topology check passed: $EXPECTED node group(s)"
-{{- end }}
-
-{{ .Files.Get "files/scripts/tablespace_preflight.sh" | indent 10 }}
+          exit 1
 {{- end }}
 {{- end }}

@@ -140,7 +140,7 @@ To grow a running cluster:
    `rondb-ndbmtd-dc-node-group-<g>-<r>` when `classes.diskColumns` is set, else
    `rondb-ndbmtd-node-group-<g>-<r>`. Growing them is manual: expand each PVC
    (its storage class needs `allowVolumeExpansion: true`) and wait until its
-   status shows the new capacity, which the upgrade checks. Then recreate each
+   status shows the new capacity, which a Helm upgrade checks. Then recreate each
    `node-group-<g>` StatefulSet with the larger volume claim template: save its
    manifest, delete it with `--cascade=orphan` and create it again from the
    edited manifest with `kubectl create`, before the upgrade. The running pods
@@ -156,10 +156,15 @@ To grow a running cluster:
 
 The upgrade:
 
-- Refuses before any change when the list does not start with the files the
-  `mgmd-configs` ConfigMap already lists (RonDB cannot remove or resize a data
-  file in use), or when a data node PVC or volume claim template is smaller
-  than the values need.
+- With Helm or Flux, refuses before any change when the list does not start
+  with the files the `mgmd-configs` ConfigMap already lists (RonDB cannot
+  remove or resize a data file in use), or when a data node PVC or volume claim
+  template is smaller than the values need. Argo CD renders without reading
+  the cluster, so it skips these checks: grow the volumes before adding
+  entries, and keep every published entry in the list. There the Job below
+  refuses a resized or unlisted file after the sync, a file that does not fit
+  fails with NDB error 1509, and an in-place restore whose list does not fit
+  the volumes fails its initial start.
 - Restarts the RonDB pods once with the new configuration. On a cluster with
   one data replica this interrupts RonDB.
 - Runs the post-upgrade Job `rondb-tablespace-data-files`. It waits until every
@@ -187,7 +192,7 @@ Job is a PostSync hook: it runs on every sync of the whole application while the
 list is not empty, reading the files once when none is missing. A sync of
 selected resources skips hooks. Argo CD renders the chart as an install unless
 `mode` (or `global._hopsworks.mode`) is `upgrade`: set it once the cluster is
-installed, or a sync publishes the list without the checks and adds no file.
+installed, or a sync publishes the list and adds no file.
 
 A restore into a new cluster creates `ts_1` from that cluster's values, not from
 the backup: give it the same file values, or a `ts_1` at least as large. The

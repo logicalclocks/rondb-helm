@@ -125,8 +125,7 @@ rondbPods() {
 }
 
 # expectRefusedUpgrade <namespace> <message> [helm args...]: the upgrade must
-# fail with <message> and keep the MGMd and data node pods. With mode=upgrade
-# (Argo CD) the guard Job refuses it, and the message is in the Job's log.
+# fail with <message> and keep the MGMd and data node pods.
 expectRefusedUpgrade() {
     local namespace=$1 message=$2 podsBefore out
     shift 2
@@ -141,16 +140,6 @@ expectRefusedUpgrade() {
         return 1
     fi
     echo "$out"
-    if [[ "$*" == *mode=upgrade* ]]; then
-        if ! grep -qF "pre-upgrade hooks failed" <<<"$out"; then
-            echo "ERROR: helm upgrade $* was not refused by the guard Job" >&2
-            return 1
-        fi
-        out=$(kubectl -n "$namespace" logs "job/$namespace-rondb-topology-check")
-        echo "$out"
-        # helm uninstall leaves a failed hook Job behind
-        kubectl -n "$namespace" delete "job/$namespace-rondb-topology-check"
-    fi
     if ! grep -qF -- "$message" <<<"$out"; then
         echo "ERROR: the refusal of helm upgrade $* does not say: $message" >&2
         return 1
@@ -291,17 +280,9 @@ verifyDataFiles "$CLUSTER_B_NAME" 2 1 1
 expectRefusedUpgrade "$CLUSTER_B_NAME" \
     "rondbConfig.InitialTablespaceAdditionalDataFilesGiB is [1] but must start with [1 1]" \
     --set-json 'rondbConfig.InitialTablespaceAdditionalDataFilesGiB=[1]'
-expectRefusedUpgrade "$CLUSTER_B_NAME" \
-    "rondbConfig.InitialTablespaceAdditionalDataFilesGiB is [1] but must start with [1 1]" \
-    --set mode=upgrade \
-    --set-json 'rondbConfig.InitialTablespaceAdditionalDataFilesGiB=[1]'
 # 20 GiB besides the disk columns, plus the 3% and 2 GiB filesystem margin
 expectRefusedUpgrade "$CLUSTER_B_NAME" \
     "volume claim template rondb-ndbmtd requests 30Gi, less than the 31 GiB these values need" \
-    --set "resources.requests.storage.diskColumnGiB=9"
-expectRefusedUpgrade "$CLUSTER_B_NAME" \
-    "volume claim template rondb-ndbmtd requests 30Gi, less than the 31 GiB these values need" \
-    --set mode=upgrade \
     --set "resources.requests.storage.diskColumnGiB=9"
 
 #########################

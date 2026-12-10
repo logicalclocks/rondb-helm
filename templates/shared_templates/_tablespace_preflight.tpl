@@ -1,8 +1,8 @@
 {{- /*
 Upgrade checks for the disk data tablespace ts_1 (RONDB-1175), run before the
 upgrade changes anything. topology-immutability.yaml runs them at render time
-with lookup; without lookup its guard Job runs the same checks and messages in
-files/scripts/tablespace_preflight.sh.
+with lookup. Without lookup (Argo CD) they do not run; the post-upgrade Job then
+refuses a resized or unlisted file, and RonDB a file that does not fit.
 */}}
 
 {{- /* Bytes in a Kubernetes quantity, or nothing when it is not a whole
