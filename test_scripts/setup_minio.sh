@@ -17,12 +17,20 @@ helm repo add minio https://operator.min.io/
 BUCKET_NAME=rondb-backups
 BUCKET_REGION=eu-north-1
 
+# The tenant chart defaults to quay.io/minio/minio, which no longer serves anonymous pulls, and
+# docker.io/minio/minio is gone. alpine/minio builds the unmodified upstream release for amd64
+# and arm64; the backup jobs run on an ARM64 runner.
+MINIO_IMAGE_REPOSITORY=docker.io/alpine/minio
+MINIO_IMAGE_TAG=RELEASE.2025-10-15T17-29-55Z
+
 # TODO: Wait for MinIO controller to be ready
 
 helm upgrade -i \
     --namespace $MINIO_TENANT_NAMESPACE \
     --create-namespace \
     tenant minio/tenant \
+    --set "tenant.image.repository=${MINIO_IMAGE_REPOSITORY}" \
+    --set "tenant.image.tag=${MINIO_IMAGE_TAG}" \
     --set "tenant.pools[0].name=my-pool" \
     --set "tenant.pools[0].servers=1" \
     --set "tenant.pools[0].volumesPerServer=1" \
