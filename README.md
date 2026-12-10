@@ -114,6 +114,75 @@ See [Backups](docs/backups.md) for this.
 
 See [Global Replication](docs/global_replication.md) for this.
 
+## Growing the disk data tablespace
+
+Disk columns are stored in the tablespace `ts_1`. A new cluster creates it at
+its initial start with `ts_1_data_file_0.dat`, sized by
+`rondbConfig.InitialTablespaceSizeGiB` (else
+`resources.requests.storage.diskColumnGiB`), plus one file per entry of
+`rondbConfig.InitialTablespaceAdditionalDataFilesGiB`, named
+`ts_1_data_file_1.dat` and up. File 0 and the listed files must fit within
+`diskColumnGiB`, or the render fails. Each entry is at most 16384 GiB.
+
+To grow a running cluster:
+
+1. Read the current files from a MySQL server:
+
+   ```sql
+   SELECT FILE_NAME, TOTAL_EXTENTS * EXTENT_SIZE / POW(1024, 3) AS GiB, FREE_EXTENTS
+   FROM INFORMATION_SCHEMA.FILES
+   WHERE TABLESPACE_NAME = 'ts_1' AND FILE_TYPE = 'DATAFILE';
+   ```
+
+2. Set `InitialTablespaceSizeGiB` to the size of `ts_1_data_file_0.dat`. Raise
+   `diskColumnGiB` so that file 0 plus the list fits, unless it already does.
+3. Make sure every data node volume holds the new size: the disk column volume
+   `rondb-ndbmtd-dc-node-group-<g>-<r>` when `classes.diskColumns` is set, else
+   `rondb-ndbmtd-node-group-<g>-<r>`. Growing them is manual: expand each PVC
+   (its storage class needs `allowVolumeExpansion: true`), then recreate each
+   `node-group-<g>` StatefulSet with the larger volume claim template, deleting
+   it with `--cascade=orphan` and creating it again. The
+   [RonDB documentation](https://docs.rondb.com/rondb_helm/#growing-the-disk-data-tablespace)
+   gives the commands. Argo CD renders without reading the cluster, so there
+   also set `diskColumnVolumeGiB` (or `ndbmtdGiB` for the shared volume) to the
+   new size.
+4. Append the new sizes to `InitialTablespaceAdditionalDataFilesGiB` and run
+   `helm upgrade` with a `--timeout` that covers the wait and the file writes
+   (see below).
+
+The upgrade:
+
+- Refuses before any change when the list does not start with the files the
+  `mgmd-configs` ConfigMap already lists (RonDB cannot remove or resize a data
+  file in use), or when a data node PVC or volume claim template is smaller
+  than the values need.
+- Restarts the RonDB pods once with the new configuration. On a cluster with
+  one data replica this interrupts RonDB.
+- Runs the post-upgrade Job `rondb-tablespace-data-files`. It waits until every
+  active data node runs the new configuration, then adds the missing files
+  online, one at a time. It refuses a `ts_1_data_file_0.dat` of another size
+  than the values give (its message names the real size), a listed file of
+  another size, and files the list does not name.
+
+A failed Job stays for its log until the next upgrade. Running the upgrade again
+with the same list completes a partial run, and adds nothing when every file
+exists.
+
+The Job waits up to `timeoutsMinutes.tablespaceDataFiles` (120 minutes) for its
+MySQL server to log in and for the data nodes to restart. Writing the files has
+no limit: RonDB writes each file in full. Helm waits for a hook Job only up to
+`--timeout` (5 minutes by default), and Flux up to the HelmRelease's
+`spec.upgrade.timeout` (else `spec.timeout`). Under Argo CD the Job is a
+PostSync hook: it runs on every sync of the whole application while the list is
+not empty, reading the files once when none is missing. A sync of selected
+resources skips hooks.
+
+A restore into a new cluster creates `ts_1` from that cluster's values, not from
+the backup: give it the same file values, or a `ts_1` at least as large. The
+initial start of an in-place restore creates every listed file. Larger
+tablespaces need more `DiskPageBufferMemory`: see
+`rondbConfig.InitialTablespaceExtentSizeMiB` in `values.schema.json`.
+
 ## RDRS probe port
 
 RDRS answers `/0.1.0/ping` and `/0.1.0/health` on two ports:
