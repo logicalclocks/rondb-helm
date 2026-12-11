@@ -4,7 +4,7 @@
   Adds the data files of rondbConfig.InitialTablespaceAdditionalDataFilesGiB
   that ts_1 lacks, after the upgrade (RONDB-1175; Argo CD: PostSync). An
   in-place restore skips it: its initial start creates every listed file.
-  The pre-upgrade checks in topology-immutability.yaml refuse a list or a
+  With lookup, the checks in topology-immutability.yaml refuse a list or a
   volume this hook could not satisfy.
 */}}
 {{- if and (include "rondb.isUpgrade" .) .Values.rondbConfig.InitialTablespaceAdditionalDataFilesGiB (not (include "rondb.restoreFromBackup.isInPlace" .)) (not (include "rondb.isExternallyManaged" .)) }}

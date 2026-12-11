@@ -257,8 +257,8 @@ deleteCluster $CLUSTER_A_NAME
 ###########################
 
 # B's ts_1 has file 0 of diskColumnGiB (2 GiB). Raising diskColumnGiB to 4
-# leaves room for two more 1 GiB files on the 30 GiB data node volume. The
-# post-upgrade hook waits for the data node restart, so allow for it.
+# leaves room for two more 1 GiB files on the 30 GiB data node volume. Helm
+# waits for the post-upgrade hook, which retries through the data node restart.
 growTablespace() {
     helm upgrade -i $CLUSTER_B_NAME \
         --namespace=$CLUSTER_B_NAME . \

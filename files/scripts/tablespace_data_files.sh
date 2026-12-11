@@ -4,20 +4,13 @@
 
 # Adds the data files of rondbConfig.InitialTablespaceAdditionalDataFilesGiB
 # that the disk data tablespace ts_1 lacks (RONDB-1175). Runs after an upgrade
-# through a temporary socket-only MySQLd on a spare API slot. A file is added
-# only once every active data node runs this RonDB version with the new
-# InitialTablespace, so the DDL does not meet the rolling restart.
+# through a temporary socket-only MySQLd on a spare API slot, while the data
+# nodes may still be restarting: an add that meets a restart is retried.
 
 set -euo pipefail
 
 {{- $configIni := tpl (.Files.Get "files/configs/config.ini") . }}
 {{- $directive := regexFind "(?m)^InitialTablespace=.*$" $configIni | trimPrefix "InitialTablespace=" | trim }}
-{{- $nodeIds := list }}
-{{- range $nodeGroup := until (int .Values.clusterSize.numNodeGroups) }}
-{{- range $replica := until (int $.Values.clusterSize.activeDataReplicas) }}
-{{- $nodeIds = append $nodeIds (add (mul $nodeGroup 3) $replica 1) }}
-{{- end }}
-{{- end }}
 {{- $waitMinutes := 120 }}
 {{- if hasKey .Values.timeoutsMinutes "tablespaceDataFiles" }}
 {{- $waitMinutes = int .Values.timeoutsMinutes.tablespaceDataFiles }}
@@ -25,7 +18,6 @@ set -euo pipefail
 
 # The InitialTablespace value config.ini gives every data node.
 DIRECTIVE='{{ $directive }}'
-ACTIVE_NODE_IDS=({{ join " " $nodeIds }})
 WAIT_SECONDS={{ mul $waitMinutes 60 }}
 DEADLINE=$((SECONDS + WAIT_SECONDS))
 SOCKET={{ include "rondb.dataDir" $ }}/mysql.sock
@@ -187,53 +179,10 @@ if [ "${#MISSING[@]}" -eq 0 ]; then
     exit 0
 fi
 
-# ndbinfo.config_values reports a string parameter in up to 511 bytes. A list
-# that changes only past them looks unchanged here; the status and version
-# checks and the 711 retry below then cover the restart.
-WANT_DIRECTIVE=${DIRECTIVE:0:511}
-NODE_STATE_SQL="SELECT n.node_id, n.status, IFNULL(p.node_version, ''), IFNULL(v.config_value, '')
-  FROM ndbinfo.nodes n
-  LEFT JOIN (SELECT DISTINCT node_id, node_version FROM ndbinfo.processes) p ON p.node_id = n.node_id
-  LEFT JOIN ndbinfo.config_values v ON v.node_id = n.node_id
-    AND v.config_param = (SELECT param_number FROM ndbinfo.config_params WHERE param_name = 'InitialTablespace')"
-
-OWN_VERSION_SQL="SELECT DISTINCT node_version FROM ndbinfo.processes
-  WHERE node_id = (SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'Ndb_cluster_node_id')"
-OWN_VERSION=""
-
-# Plain helm upgrade starts this hook while the data nodes may still be
-# restarting with the new configuration.
-log "Waiting until data nodes ${ACTIVE_NODE_IDS[*]} are started with this MySQLd's RonDB version and the new InitialTablespace"
-next_report=0
-while true; do
-    if [ -z "$OWN_VERSION" ]; then
-        OWN_VERSION=$(q "$OWN_VERSION_SQL" 2>/dev/null) || OWN_VERSION=""
-        if [ -n "$OWN_VERSION" ]; then log "This MySQLd runs RonDB $OWN_VERSION"; fi
-    fi
-    out=$(q "$NODE_STATE_SQL" 2>/dev/null) || out=""
-    pending=()
-    if [ -z "$OWN_VERSION" ]; then pending+=("this MySQLd's RonDB version not readable"); fi
-    for id in "${ACTIVE_NODE_IDS[@]}"; do
-        row=$(awk -F'\t' -v id="$id" '$1 == id' <<< "$out")
-        IFS=$'\t' read -r _ status version value <<< "$row"
-        if [ "${status:-}" != STARTED ]; then
-            pending+=("$id: ${status:-not connected}")
-        elif [ "${version:-}" != "$OWN_VERSION" ]; then
-            pending+=("$id: RonDB ${version:-unknown}")
-        elif [ "${value:-}" != "$WANT_DIRECTIVE" ]; then
-            pending+=("$id: the previous InitialTablespace")
-        fi
-    done
-    [ "${#pending[@]}" -gt 0 ] || break
-    if [ "$SECONDS" -ge "$DEADLINE" ]; then
-        fail "data nodes not ready after $((WAIT_SECONDS / 60)) minutes (${pending[*]}); no file was added. Run the upgrade again once they are."
-    fi
-    if [ "$SECONDS" -ge "$next_report" ]; then
-        log "Waiting for data nodes: ${pending[*]}"
-        next_report=$((SECONDS + 60))
-    fi
-    sleep 10
-done
+# What a failed ALTER reports while a data node restarts or is down: NDB error
+# 711 (system busy with node restart), 157 (this MySQLd has no connection to
+# the cluster) or any NDB temporary error.
+RESTART_ERRORS="error (711|157) |temporary error"
 
 for i in "${MISSING[@]}"; do
     name=${EXPECTED_NAMES[$i]}
@@ -247,9 +196,8 @@ for i in "${MISSING[@]}"; do
         # lost connection; its size is checked below.
         read_inventory
         if [ -n "${HAVE[$name]:-}" ]; then break; fi
-        # 711: System busy with node restart, schema operations not allowed.
-        if [[ $out == *"error 711"* ]] && [ "$SECONDS" -lt "$DEADLINE" ]; then
-            log "A data node is restarting; retrying in 10 seconds"
+        if [[ $out =~ $RESTART_ERRORS ]] && [ "$SECONDS" -lt "$DEADLINE" ]; then
+            log "A data node is restarting (${BASH_REMATCH[0]% }); retrying in 10 seconds"
             sleep 10
             continue
         fi

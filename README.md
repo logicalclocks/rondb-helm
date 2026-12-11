@@ -167,11 +167,11 @@ The upgrade:
   the volumes fails its initial start.
 - Restarts the RonDB pods once with the new configuration. On a cluster with
   one data replica this interrupts RonDB.
-- Runs the post-upgrade Job `rondb-tablespace-data-files`. It waits until every
-  active data node runs the new configuration, then adds the missing files
-  online, one at a time. It refuses a `ts_1_data_file_0.dat` of another size
-  than the values give (its message names the real size), a listed file of
-  another size, and files the list does not name.
+- Runs the post-upgrade Job `rondb-tablespace-data-files`. It adds the missing
+  files online, one at a time, and retries an add that meets a restarting data
+  node. It refuses a `ts_1_data_file_0.dat` of another size than the values
+  give (its message names the real size), a listed file of another size, and
+  files the list does not name.
 
 A failed Job stays for its log until the next upgrade. Running the upgrade again
 with the same list completes a partial run, and adds nothing when every file
@@ -181,12 +181,13 @@ the file; that data node's log names the cause. Free the space or grow the
 volume, then run the upgrade again.
 
 The Job waits up to `timeoutsMinutes.tablespaceDataFiles` (120 minutes) for its
-MySQL server to log in and for the data nodes to restart. Writing the files has
-no limit, as an interrupted write leaves its outcome unknown. RonDB allocates
-and zeroes each file in full before it is used. Where the filesystem can
-allocate and zero a range (`fallocate`), as ext4 does, this is fast: a 4 GiB
-file took 0.2 seconds in a test. Otherwise RonDB writes every page. Helm waits
-for a hook Job only up to `--timeout` (5 minutes by default), and Flux up to the
+MySQL server to log in, and retries an add that long while data nodes restart.
+Writing the files has no limit, as an interrupted write leaves its outcome
+unknown. RonDB allocates and zeroes each file in full before it is used. Where
+the filesystem can allocate and zero a range (`fallocate`), as ext4 does, this
+is fast: a 4 GiB file took 0.2 seconds in a test. Otherwise RonDB writes every
+page. Helm waits for a hook Job only up to `--timeout` (5 minutes by default),
+and Flux up to the
 HelmRelease's `spec.upgrade.timeout` (else `spec.timeout`). Under Argo CD the
 Job is a PostSync hook: it runs on every sync of the whole application while the
 list is not empty, reading the files once when none is missing. A sync of

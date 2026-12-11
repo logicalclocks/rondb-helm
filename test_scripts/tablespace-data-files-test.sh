@@ -9,8 +9,7 @@
 #
 # Part 1 — rendering: when the Job exists and what its script gets.
 # Part 2 — behavior: runs the rendered script against fake mysqld, mysqladmin
-#   and mysql for 2 node groups x 2 active replicas (data nodes 1 2 4 5),
-#   file 0 2 GiB and the list [1,1].
+#   and mysql, for file 0 of 2 GiB and the list [1,1].
 
 set -euo pipefail
 
@@ -34,7 +33,6 @@ render() { # <output-file> [helm args...]
   local out="$1"; shift
   helm template t "$CHART" \
     --values "$CHART/values/minikube/small.yaml" \
-    --set clusterSize.numNodeGroups=2 \
     --set rondbConfig.InitialTablespaceSizeGiB=2 \
     "$@" > "$out" 2> "$out.err" \
     || { echo "helm template failed:"; tail -5 "$out.err"; exit 1; }
@@ -85,7 +83,6 @@ extract_script "$WORK_DIR/hook.yaml" > "$WORK_DIR/hook.sh"
 assert "script extracted and valid bash" 'bash -n "$WORK_DIR/hook.sh"'
 assert "script gets the rendered InitialTablespace value" \
   'grep -qx "DIRECTIVE='"'"'name=ts_1;extent_size=1M;ts_1_data_file_0.dat:2G;ts_1_data_file_1.dat:1G;ts_1_data_file_2.dat:1G'"'"'" "$WORK_DIR/hook.sh"'
-assert "script gets the active data node ids" 'grep -qx "ACTIVE_NODE_IDS=(1 2 4 5)" "$WORK_DIR/hook.sh"'
 assert "script waits timeoutsMinutes.tablespaceDataFiles (120 min)" 'grep -qx "WAIT_SECONDS=7200" "$WORK_DIR/hook.sh"'
 render "$WORK_DIR/hook_absent.yaml" --set mode=upgrade \
   --set-json 'rondbConfig.InitialTablespaceAdditionalDataFilesGiB=[1,1]' --set timeoutsMinutes.tablespaceDataFiles=null
@@ -113,15 +110,16 @@ printf '#!/bin/bash\n[ "$1" = -i ] && exit 0\nexec %s "$@"\n' "$(command -v sed)
 # The fake mysql answers the script's queries from files in $FAKE:
 #   inventory    "<FILE_NAME>\t<bytes>" lines, as INFORMATION_SCHEMA.FILES
 #   login_fails  failed logins before root gets in ("always": never)
-#   nodes.json   list of node state snapshots, one per query, the last repeats
-#   alter_711    ALTERs refused with error 711 before one succeeds
+#   alter_711, alter_157, alter_temporary
+#                ALTERs refused with that error before one succeeds, as while
+#                a data node restarts or is down
 #   alter_error  an ALTER refused with this NDB error
 #   alter_lost   1: the first ALTER adds the file but reports a lost connection
-#   inventory_down, inventory_null, version_down
-#                the first N inventory reads fail as in a cluster outage,
-#                return NULL sizes, or the first N version reads fail
+#   inventory_down, inventory_null
+#                the first N inventory reads fail as in a cluster outage, or
+#                return NULL sizes
 cat > "$WORK_DIR/fake_mysql.py" <<'FAKE'
-import json, os, re, sys
+import os, re, sys
 fake = os.environ["FAKE"]
 def read(name, default=""):
     try:
@@ -154,29 +152,27 @@ elif "INFORMATION_SCHEMA.FILES" in sql:
             print(line.split("\t")[0] + "\tNULL")
     else:
         sys.stdout.write(read("inventory"))
-elif "Ndb_cluster_node_id" in sql:
-    if take("version_down"):
-        sys.stderr.write("ERROR 1296 (HY000) at line 1: Got error 4009 'Cluster Failure' from NDBCLUSTER\n")
-        sys.exit(1)
-    print("26.02.15")
-elif "ndbinfo.nodes" in sql:
-    states = json.loads(read("nodes.json"))
-    calls = int(read("node_calls", "0"))
-    write("node_calls", str(calls + 1))
-    for row in states[min(calls, len(states) - 1)]:
-        print("\t".join(map(str, row)))
 elif sql.startswith("ALTER TABLESPACE"):
     # As the real client with --force and the statements on stdin: the error
     # on stderr, SHOW WARNINGS on stdout, exit status 0 (that of SHOW WARNINGS).
     name, gib = re.search(r"ADD DATAFILE '([^']+)' INITIAL_SIZE (\d+)G", sql).groups()
     with open(os.path.join(fake, "alters.log"), "a") as f:
         f.write(f"{name} {gib}\n")
-    refusals = int(read("alter_711", "0"))
-    if refusals > 0:
-        write("alter_711", str(refusals - 1))
+    if take("alter_711"):
         sys.stderr.write("ERROR 1205 (HY000) at line 1: Lock wait timeout exceeded; try restarting transaction\n")
         print("Warning\t1296\tGot error 711 'System busy with node restart, schema operations not allowed' from NDB")
         print("Error\t1205\tLock wait timeout exceeded; try restarting transaction")
+        sys.exit(0)
+    if take("alter_157"):
+        sys.stderr.write("ERROR 1030 (HY000) at line 1: Got error 157 - 'Could not connect to storage engine' from storage engine\n")
+        print("Warning\t1296\tGot error 4009 'No data node(s) available, check Cluster state' from NDB")
+        print("Warning\t1296\tCould not acquire global schema lock")
+        print("Error\t1030\tGot error 157 - 'Could not connect to storage engine' from storage engine")
+        sys.exit(0)
+    if take("alter_temporary"):
+        sys.stderr.write("ERROR 1533 (HY000) at line 1: Failed to alter: CREATE DATAFILE FAILED\n")
+        print("Warning\t1297\tGot temporary error 286 'Node failure caused abort of transaction' from NDB")
+        print("Error\t1533\tFailed to alter: CREATE DATAFILE FAILED")
         sys.exit(0)
     if read("alter_error"):
         sys.stderr.write("ERROR 1533 (HY000) at line 1: Failed to alter: CREATE DATAFILE FAILED\n")
@@ -196,34 +192,11 @@ printf '#!/bin/bash\nexec python3 -I %q "$@"\n' "$WORK_DIR/fake_mysql.py" > "$WO
 chmod +x "$WORK_DIR"/bin/*
 
 G=1073741824
-NEW="name=ts_1;extent_size=1M;ts_1_data_file_0.dat:2G;ts_1_data_file_1.dat:1G;ts_1_data_file_2.dat:1G"
-OLD="name=ts_1;extent_size=1M;ts_1_data_file_0.dat:2G"
-# nodes_json <state>...: snapshots; a state is "ready", "old-directive",
-# "old-version" or "node-5-down".
-nodes_json() {
-  python3 -I - "$NEW" "$OLD" "$@" <<'PY'
-import json, sys
-new, old, states = sys.argv[1], sys.argv[2], sys.argv[3:]
-out = []
-for s in states:
-    rows = []
-    for node in (1, 2, 4, 5):
-        if s == "node-5-down" and node == 5:
-            continue
-        version = "26.02.14" if s == "old-version" and node == 4 else "26.02.15"
-        value = old if s == "old-directive" and node == 2 else new
-        rows.append([node, "STARTED", version, value])
-    out.append(rows)
-print(json.dumps(out))
-PY
-}
-
 # run_case <inventory lines> [file=content ...]: runs the script with a fresh
 # $FAKE; exit status in RC, output in $WORK_DIR/out.log.
 run_case() {
   rm -rf "$FAKE"; mkdir -p "$FAKE"
   printf '%b' "$1" > "$FAKE/inventory"; shift
-  nodes_json ready > "$FAKE/nodes.json"
   : > "$FAKE/alters.log"
   local kv
   for kv in "$@"; do printf '%s' "${kv#*=}" > "$FAKE/${kv%%=*}"; done
@@ -279,20 +252,21 @@ assert "a data file outside FileSystemPathDataFiles: refused" \
 run_case ""
 assert "ts_1 without file 0: refused" '[ "$RC" -eq 1 ] && output_has "ts_1 has no ts_1_data_file_0.dat"'
 
-nodes_json node-5-down old-directive old-version ready > "$WORK_DIR/rolling.json"
-run_case "$FILE0" "nodes.json=$(cat "$WORK_DIR/rolling.json")"
-assert "files added only once every data node runs the new version and directive" \
-  '[ "$RC" -eq 0 ] && [ "$(alters)" = "ts_1_data_file_1.dat 1 ts_1_data_file_2.dat 1" ] && [ "$(cat "$FAKE/node_calls")" -eq 4 ]'
-assert "the wait names the data nodes it waits for" \
-  'output_has "5: not connected"'
-
-TEST_WAIT_SECONDS=2 run_case "$FILE0" "nodes.json=$(nodes_json old-directive)"
-assert "data nodes never on the new directive: refused at the deadline, nothing added" \
-  '[ "$RC" -eq 1 ] && [ -z "$(alters)" ] && output_has "2: the previous InitialTablespace" && output_has "no file was added"'
-
 run_case "$FILE0" alter_711=2
 assert "ALTER refused during a node restart (711): retried, then added" \
   '[ "$RC" -eq 0 ] && [ "$(alters)" = "ts_1_data_file_1.dat 1 ts_1_data_file_1.dat 1 ts_1_data_file_1.dat 1 ts_1_data_file_2.dat 1" ]'
+
+run_case "$FILE0" alter_157=2
+assert "ALTER while no data node answers (157): retried, then added" \
+  '[ "$RC" -eq 0 ] && [ "$(alters)" = "ts_1_data_file_1.dat 1 ts_1_data_file_1.dat 1 ts_1_data_file_1.dat 1 ts_1_data_file_2.dat 1" ] && output_has "A data node is restarting (error 157)"'
+
+run_case "$FILE0" alter_temporary=1
+assert "ALTER refused with an NDB temporary error: retried, then added" \
+  '[ "$RC" -eq 0 ] && [ "$(alters)" = "ts_1_data_file_1.dat 1 ts_1_data_file_1.dat 1 ts_1_data_file_2.dat 1" ]'
+
+TEST_WAIT_SECONDS=2 run_case "$FILE0" alter_157=100000
+assert "ALTER refused until the deadline: fails with the NDB error, nothing added" \
+  '[ "$RC" -eq 1 ] && output_has "adding ts_1_data_file_1.dat failed" && output_has "error 157" && ! output_has "Added"'
 
 run_case "$FILE0" "alter_error=1515 'Out of DiskPageBufferMemory'"
 assert "ALTER refused for another reason: fails with the NDB error and the verified files" \
@@ -317,10 +291,6 @@ assert "inventory with NULL sizes: retried, not taken for a wrong size" \
 TEST_WAIT_SECONDS=2 run_case "$FILE0" inventory_down=100000
 assert "inventory unreadable until the deadline: fails with the MySQL error, nothing added" \
   '[ "$RC" -eq 1 ] && [ -z "$(alters)" ] && output_has "cannot read the ts_1 data files: ERROR 1296"'
-
-run_case "$FILE0" version_down=2
-assert "version unreadable at first: waits, then files added" \
-  '[ "$RC" -eq 0 ] && [ "$(alters)" = "ts_1_data_file_1.dat 1 ts_1_data_file_2.dat 1" ] && output_has "RonDB version not readable"'
 
 run_case "$FILE0" login_fails=3
 assert "root logs in after a few attempts: files added" '[ "$RC" -eq 0 ] && [ -n "$(alters)" ]'
