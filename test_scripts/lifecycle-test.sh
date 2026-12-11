@@ -104,18 +104,25 @@ verifyExtentSize() {
 }
 
 # verifyDataFiles <namespace> <GiB of each data file, from file 0>
+# Waits up to 10 minutes for the listing: with one data replica the data node
+# can still be restarting after the upgrade, and the MySQL server then lists no
+# file or does not answer.
 verifyDataFiles() {
-    local namespace=$1 index=0 sizeGiB expected="" files
+    local namespace=$1 index=0 sizeGiB expected="" files deadline=$((SECONDS + 600))
     shift
     for sizeGiB in "$@"; do
         expected+="./ts_1_data_file_$index.dat:$((sizeGiB * 1073741824))"$'\n'
         index=$((index + 1))
     done
-    files=$(rootMysql "$namespace" <<<"SELECT DISTINCT CONCAT(FILE_NAME, ':', TOTAL_EXTENTS * EXTENT_SIZE) FROM INFORMATION_SCHEMA.FILES WHERE ENGINE = 'ndbcluster' AND TABLESPACE_NAME = 'ts_1' AND FILE_TYPE = 'DATAFILE' ORDER BY 1")
-    if [[ "$files"$'\n' != "$expected" ]]; then
-        printf 'Expected the ts_1 data files in %s to be:\n%sgot:\n%s\n' "$namespace" "$expected" "$files" >&2
-        return 1
-    fi
+    while true; do
+        files=$(rootMysql "$namespace" 2>&1 <<<"SELECT DISTINCT CONCAT(FILE_NAME, ':', TOTAL_EXTENTS * EXTENT_SIZE) FROM INFORMATION_SCHEMA.FILES WHERE ENGINE = 'ndbcluster' AND TABLESPACE_NAME = 'ts_1' AND FILE_TYPE = 'DATAFILE' ORDER BY 1") || true
+        if [[ "$files"$'\n' == "$expected" ]]; then break; fi
+        if [ "$SECONDS" -ge "$deadline" ]; then
+            printf 'Expected the ts_1 data files in %s to be:\n%sgot:\n%s\n' "$namespace" "$expected" "$files" >&2
+            return 1
+        fi
+        sleep 5
+    done
     echo "ts_1 data files in $namespace:" $files
 }
 
@@ -258,7 +265,8 @@ deleteCluster $CLUSTER_A_NAME
 
 # B's ts_1 has file 0 of diskColumnGiB (2 GiB). Raising diskColumnGiB to 4
 # leaves room for two more 1 GiB files on the 30 GiB data node volume. Helm
-# waits for the post-upgrade hook, which retries through the data node restart.
+# waits for the post-upgrade hook, which can finish before B's only data node
+# restarts with the new configuration or retry through that restart.
 growTablespace() {
     helm upgrade -i $CLUSTER_B_NAME \
         --namespace=$CLUSTER_B_NAME . \
