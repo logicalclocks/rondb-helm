@@ -192,6 +192,10 @@ volume, then run the upgrade again.
 
 The Job waits up to `timeoutsMinutes.tablespaceDataFiles` (120 minutes) for its
 MySQL server to log in, and retries an add that long while data nodes restart.
+Before that, its init container waits without a time limit for a started data
+node in every node group. While a node group has none, the Job stays running and
+adds no file, and an Argo CD sync stays Running with it; the Job goes on once
+the node group has a started node.
 Writing the files has no limit, as an interrupted write leaves its outcome
 unknown. RonDB allocates and zeroes each file in full before it is used. Where
 the filesystem can allocate and zero a range (`fallocate`), as ext4 does, this
