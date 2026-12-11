@@ -106,8 +106,8 @@ jobs:
         - name: Disk-column sizing tests
           run: ./test_scripts/disk-columns-sizing-test.sh
 
-        - name: Tablespace upgrade check tests
-          run: ./test_scripts/tablespace-preflight-test.sh
+        - name: Tablespace volume check tests
+          run: ./test_scripts/tablespace-volume-check-test.sh
 
         - name: Tablespace data file hook tests
           run: ./test_scripts/tablespace-data-files-test.sh
@@ -376,9 +376,8 @@ jobs:
       # empty from `lookup` and trips the wrong error branch. Failed
       # renders and failed pre-upgrade hooks both abort before apply,
       # so rejections leave the cluster unchanged. The bypass test
-      # uses --dry-run=server: the upgrade would otherwise mutate, and
-      # the tablespace checks, which the bypass does not skip, read
-      # mgmd-configs through lookup.
+      # uses --dry-run since the check is skipped and the upgrade
+      # would otherwise mutate.
       - name: numNodeGroups immutability — reject increase
         run: |
           set -e
@@ -414,7 +413,7 @@ jobs:
           set -e
           out=$(helm upgrade -i $RONDB_CLUSTER_NAME \
               --namespace=$K8S_NAMESPACE \
-              --reuse-values --dry-run=server \
+              --reuse-values --dry-run \
               --set clusterSize.numNodeGroups=3 \
               --set forceNodeGroupChange=true \
               . 2>&1) && rc=0 || rc=$?

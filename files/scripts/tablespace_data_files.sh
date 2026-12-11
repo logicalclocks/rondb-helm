@@ -37,7 +37,6 @@ for part in "${parts[@]}"; do
         EXPECTED_BYTES+=($((BASH_REMATCH[2] * GIB)))
     fi
 done
-[ "${#EXPECTED_NAMES[@]}" -gt 1 ] || fail "config.ini lists no additional data file: $DIRECTIVE"
 
 RAW_MYCNF_FILEPATH={{ include "rondb.dataDir" $ }}/my-raw.cnf
 MYCNF_FILEPATH=$RONDB_DATA_DIR/my.cnf
@@ -117,7 +116,6 @@ read_inventory() {
                     break
                 fi
                 name=${name#./}
-                [[ $name != */* ]] || fail "ts_1 has a data file outside FileSystemPathDataFiles: $name"
                 HAVE[$name]=$bytes
             done <<< "$out"
         else
@@ -209,7 +207,6 @@ for i in "${MISSING[@]}"; do
         fi
         fail "adding $name failed: $out$hint"
     done
-    read_inventory
     if [ "${HAVE[$name]:-}" != "${EXPECTED_BYTES[$i]}" ]; then
         print_inventory
         fail "$name reads back as '${HAVE[$name]:-}' bytes after ADD DATAFILE, expected ${EXPECTED_BYTES[$i]}"

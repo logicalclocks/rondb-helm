@@ -246,8 +246,8 @@ assert "a file beyond the list with the chart's naming: refused" \
   '[ "$RC" -eq 1 ] && output_has "ts_1 has ts_1_data_file_3.dat"'
 
 run_case "$FILE0./other/ts_1_data_file_1.dat\t$G\n"
-assert "a data file outside FileSystemPathDataFiles: refused" \
-  '[ "$RC" -eq 1 ] && output_has "outside FileSystemPathDataFiles"'
+assert "a listed file name in another directory: refused as a file the list does not name" \
+  '[ "$RC" -eq 1 ] && [ -z "$(alters)" ] && output_has "ts_1 has other/ts_1_data_file_1.dat"'
 
 run_case ""
 assert "ts_1 without file 0: refused" '[ "$RC" -eq 1 ] && output_has "ts_1 has no ts_1_data_file_0.dat"'

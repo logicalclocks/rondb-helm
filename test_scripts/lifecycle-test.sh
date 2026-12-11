@@ -9,7 +9,7 @@ This runs a test suite with the following steps:
 1.  [Test: generate data] Setup cluster A, generate data, verify the default extent size of ts_1
 2.  [Test: replicate from scratch] Setup cluster B, replicate A->B, verify data
 3.  Shut down cluster A
-4.  [Test: grow tablespace] Add two data files to B's ts_1 on upgrade, rerun it, verify upgrades shrinking the list or outgrowing the volume are refused
+4.  [Test: grow tablespace] Add two data files to B's ts_1 on upgrade, rerun it, verify an upgrade that outgrows the volumes is refused
 5.  [Test: create backup] Create backup B from cluster B
 6+7. [Test: restore backup + replicate from primary's backup] Setup cluster C with another extent size and B's data files, restore backup B, replicate B->C, verify data and that ts_1 has C's extent size and data files
 8.  Shut down cluster B
@@ -277,12 +277,9 @@ growTablespace
 kubectl rollout status statefulset/mysqlds -n "$CLUSTER_B_NAME" --timeout=5m
 verifyDataFiles "$CLUSTER_B_NAME" 2 1 1
 
-expectRefusedUpgrade "$CLUSTER_B_NAME" \
-    "rondbConfig.InitialTablespaceAdditionalDataFilesGiB is [1] but must start with [1 1]" \
-    --set-json 'rondbConfig.InitialTablespaceAdditionalDataFilesGiB=[1]'
 # 20 GiB besides the disk columns, plus the 3% and 2 GiB filesystem margin
 expectRefusedUpgrade "$CLUSTER_B_NAME" \
-    "volume claim template rondb-ndbmtd requests 30Gi, less than the 31 GiB these values need" \
+    "PVC rondb-ndbmtd-node-group-0-0 holds 30Gi, less than the 31 GiB these values need" \
     --set "resources.requests.storage.diskColumnGiB=9"
 
 #########################

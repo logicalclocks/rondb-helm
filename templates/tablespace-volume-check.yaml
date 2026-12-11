@@ -1,0 +1,20 @@
+# Copyright (c) 2024-2026 Hopsworks AB. All rights reserved.
+
+{{- /*
+  Refuses an upgrade that lists additional ts_1 data files
+  (rondbConfig.InitialTablespaceAdditionalDataFilesGiB, RONDB-1175) while a
+  data node PVC is smaller than the values need, before anything changes.
+  Renders no resource. A render that cannot read the cluster (helm template,
+  Argo CD) gets no PVC from lookup and checks nothing; a full volume then
+  fails the add in the post-upgrade Job with NDB error 1509.
+*/}}
+{{- if and (include "rondb.isUpgrade" .) .Values.rondbConfig.InitialTablespaceAdditionalDataFilesGiB (not (include "rondb.isExternallyManaged" .)) }}
+{{- $pvcs := dict }}
+{{- range $pvc := (lookup "v1" "PersistentVolumeClaim" .Release.Namespace "").items }}
+{{- $_ := set $pvcs $pvc.metadata.name $pvc }}
+{{- end }}
+{{- $refusals := include "rondb.tablespace.volumeErrors" (dict "root" $ "pvc" $pvcs) }}
+{{- if $refusals }}
+{{- fail (printf "\n\nERROR: the upgrade is refused before any change:%s\nSee \"Growing the disk data tablespace\" in the rondb-helm README.\n" $refusals) }}
+{{- end }}
+{{- end }}

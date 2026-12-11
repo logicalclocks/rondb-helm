@@ -29,10 +29,13 @@ rsync -a --exclude venv --exclude .git --exclude .claude --exclude .agents "$REP
 
 render() { # <output-file> [helm args...]
   local out="$1"; shift
+  # forceNodeGroupChange skips the node group count check, which reads the
+  # cluster on upgrade.
   helm template t "$CHART" \
     --values "$CHART/values/minikube/small.yaml" \
     --set clusterSize.numNodeGroups=2 \
     --set meta.ddlMySQLd.enabled=true \
+    --set forceNodeGroupChange=true \
     "$@" > "$out" 2> "$out.err" \
     || { echo "helm template failed:"; tail -5 "$out.err"; exit 1; }
 }
@@ -52,13 +55,10 @@ stamped() {
   ' "$1" | sort | tr '\n' ' '
 }
 
-# Upgrades render with mode: upgrade, the branch without lookup: in the default
-# mode the upgrade checks read the cluster (topology-immutability.yaml) and
-# refuse a render that cannot.
 render "$WORK_DIR/install.yaml"
-render "$WORK_DIR/upgrade.yaml" --set mode=upgrade
-render "$WORK_DIR/upgrade_again.yaml" --set mode=upgrade
-render "$WORK_DIR/upgrade_changed.yaml" --set mode=upgrade --set resources.limits.cpus.mysqlds=4
+render "$WORK_DIR/upgrade.yaml" --is-upgrade
+render "$WORK_DIR/upgrade_again.yaml" --is-upgrade
+render "$WORK_DIR/upgrade_changed.yaml" --is-upgrade --set resources.limits.cpus.mysqlds=4
 
 echo "Rollout target"
 assert "stamped on the ConfigMap and every guarded StatefulSet" \
@@ -72,9 +72,7 @@ assert "two upgrades with the same values share a target" \
 assert "a values change gives a new target" \
   '[ "$(targets "$WORK_DIR/upgrade.yaml")" != "$(targets "$WORK_DIR/upgrade_changed.yaml")" ]'
 # The MySQL servers carry wait-single-setup-job on install only, so the first
-# upgrade restarts them with the chart version and values unchanged. Offline
-# the upgrade render also differs in mode: upgrade, so the last assertion does
-# not isolate the install/upgrade part of rondb.rolloutTarget.
+# upgrade restarts them with the chart version and values unchanged.
 assert "install renders wait-single-setup-job, upgrade does not" \
   'grep -q "name: wait-single-setup-job" "$WORK_DIR/install.yaml" && ! grep -q "name: wait-single-setup-job" "$WORK_DIR/upgrade.yaml"'
 assert "the first upgrade after an install gets a new target" \

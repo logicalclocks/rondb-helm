@@ -140,31 +140,20 @@ To grow a running cluster:
    `rondb-ndbmtd-dc-node-group-<g>-<r>` when `classes.diskColumns` is set, else
    `rondb-ndbmtd-node-group-<g>-<r>`. Growing them is manual: expand each PVC
    (its storage class needs `allowVolumeExpansion: true`) and wait until its
-   status shows the new capacity, which a Helm upgrade checks. Then recreate each
-   `node-group-<g>` StatefulSet with the larger volume claim template: save its
-   manifest, delete it with `--cascade=orphan` and create it again from the
-   edited manifest with `kubectl create`, before the upgrade. The running pods
-   stay; the upgrade refuses while a `node-group-<g>` StatefulSet is missing,
-   unless `forceNodeGroupChange` skips that check. The
-   [RonDB documentation](https://docs.rondb.com/rondb_helm/#growing-the-disk-data-tablespace)
-   gives the commands. Argo CD renders without reading the cluster, so there
-   also set `diskColumnVolumeGiB` (or `ndbmtdGiB` for the shared volume) to the
-   new size.
+   status shows the new capacity, which a Helm upgrade checks.
 4. Append the new sizes to `InitialTablespaceAdditionalDataFilesGiB` and run
    `helm upgrade` with a `--timeout` that covers the wait and the file writes
    (see below).
 
 The upgrade:
 
-- With Helm or Flux, refuses before any change when the list does not start
-  with the files the `mgmd-configs` ConfigMap already lists (RonDB cannot
-  remove or resize a data file in use), or when a data node PVC or volume claim
-  template is smaller than the values need. Argo CD renders without reading
-  the cluster, so it skips these checks: grow the volumes before adding
-  entries, and keep every published entry in the list. There the Job below
-  refuses a resized or unlisted file after the sync, a file that does not fit
-  fails with NDB error 1509, and an in-place restore whose list does not fit
-  the volumes fails its initial start.
+- With Helm or Flux, refuses before any change while a data node PVC is
+  smaller than the values need. Argo CD renders without reading the cluster,
+  so it skips this check: grow the volumes before adding entries. There a file
+  that does not fit fails with NDB error 1509. On a shared volume with free
+  space it is created and takes space that the checkpoints, logs and backups
+  are sized for. An in-place restore whose list does not fit the volumes fails
+  its initial start.
 - Restarts the RonDB pods once with the new configuration. On a cluster with
   one data replica this interrupts RonDB.
 - Runs the post-upgrade Job `rondb-tablespace-data-files`. It adds the missing
@@ -172,6 +161,27 @@ The upgrade:
   node. It refuses a `ts_1_data_file_0.dat` of another size than the values
   give (its message names the real size), a listed file of another size, and
   files the list does not name.
+
+Only append to the list. RonDB cannot resize or drop a data file in use, so the
+Job fails an upgrade that changes or leaves out the entry of a file that
+exists, after the pods have restarted; restore the entry and upgrade again.
+An emptied list runs no Job and goes unreported: `ts_1` keeps its files, and a
+restore from those values creates a smaller tablespace.
+
+The `node-group-<g>` StatefulSets keep the volume size of the installation in
+their claim templates, and a Helm or Flux upgrade leaves it there. A data
+replica added later gets a volume of that size: before raising
+`clusterSize.activeDataReplicas`, recreate each StatefulSet with the grown
+size. Save its manifest, delete it with `--cascade=orphan` and create it again
+from the edited manifest with `kubectl create`. The running pods stay; an
+upgrade refuses while a `node-group-<g>` StatefulSet is missing, unless
+`forceNodeGroupChange` skips that check. The
+[RonDB documentation](https://docs.rondb.com/rondb_helm/#growing-the-disk-data-tablespace)
+gives the commands. Argo CD takes the claim template size from the values and
+fails the sync when it differs from the StatefulSet's. Keep `ndbmtdGiB` as
+installed and, for a dedicated disk column volume, set `diskColumnVolumeGiB`
+to the installed volume size; or recreate the StatefulSets first and set these
+values to the new size.
 
 A failed Job stays for its log until the next upgrade. Running the upgrade again
 with the same list completes a partial run, and adds nothing when every file
