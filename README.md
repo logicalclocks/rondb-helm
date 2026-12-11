@@ -114,6 +114,107 @@ See [Backups](docs/backups.md) for this.
 
 See [Global Replication](docs/global_replication.md) for this.
 
+## Growing the disk data tablespace
+
+Disk columns are stored in the tablespace `ts_1`. A new cluster creates it at
+its initial start with `ts_1_data_file_0.dat`, sized by
+`rondbConfig.InitialTablespaceSizeGiB` (else
+`resources.requests.storage.diskColumnGiB`), plus one file per entry of
+`rondbConfig.InitialTablespaceAdditionalDataFilesGiB`, named
+`ts_1_data_file_1.dat` and up. File 0 and the listed files must fit within
+`diskColumnGiB`, or the render fails. Each entry is at most 16383 GiB.
+
+To grow a running cluster:
+
+1. Read the current files from a MySQL server:
+
+   ```sql
+   SELECT FILE_NAME, TOTAL_EXTENTS * EXTENT_SIZE / POW(1024, 3) AS GiB, FREE_EXTENTS
+   FROM INFORMATION_SCHEMA.FILES
+   WHERE TABLESPACE_NAME = 'ts_1' AND FILE_TYPE = 'DATAFILE';
+   ```
+
+2. Set `InitialTablespaceSizeGiB` to the size of `ts_1_data_file_0.dat`. Raise
+   `diskColumnGiB` so that file 0 plus the list fits, unless it already does.
+3. Make sure every data node volume holds the new size: the disk column volume
+   `rondb-ndbmtd-dc-node-group-<g>-<r>` when `classes.diskColumns` is set, else
+   `rondb-ndbmtd-node-group-<g>-<r>`. Growing them is manual: expand each PVC
+   (its storage class needs `allowVolumeExpansion: true`) and wait until its
+   status shows the new capacity, which a Helm upgrade checks.
+4. Append the new sizes to `InitialTablespaceAdditionalDataFilesGiB` and run
+   `helm upgrade` with a `--timeout` that covers the wait and the file writes
+   (see below).
+
+The upgrade:
+
+- With Helm or Flux, refuses before any change while a data node PVC is
+  smaller than the values need. Argo CD renders without reading the cluster,
+  so it skips this check: grow the volumes before adding entries. There a file
+  that does not fit fails with NDB error 1509. On a shared volume with free
+  space it is created and takes space that the checkpoints, logs and backups
+  are sized for. An in-place restore whose list does not fit the volumes fails
+  its initial start.
+- Restarts the RonDB pods once with the new configuration. On a cluster with
+  one data replica this interrupts RonDB.
+- Runs the post-upgrade Job `rondb-tablespace-data-files`. It adds the missing
+  files online, one at a time, and retries an add that meets a restarting data
+  node. It refuses a `ts_1_data_file_0.dat` of another size than the values
+  give (its message names the real size), a listed file of another size, and
+  files the list does not name.
+
+Only append to the list. RonDB cannot resize or drop a data file in use, so the
+Job fails an upgrade that changes or leaves out the entry of a file that
+exists, after the pods have restarted; restore the entry and upgrade again.
+An emptied list runs no Job and goes unreported: `ts_1` keeps its files, and a
+restore from those values creates a smaller tablespace.
+
+The `node-group-<g>` StatefulSets keep the volume size of the installation in
+their claim templates, and a Helm or Flux upgrade leaves it there. A data
+replica added later gets a volume of that size: before raising
+`clusterSize.activeDataReplicas`, recreate each StatefulSet with the grown
+size. Save its manifest, delete it with `--cascade=orphan` and create it again
+from the edited manifest with `kubectl create`. The running pods stay; an
+upgrade refuses while a `node-group-<g>` StatefulSet is missing, unless
+`forceNodeGroupChange` skips that check. The
+[RonDB documentation](https://docs.rondb.com/rondb_helm/#growing-the-disk-data-tablespace)
+gives the commands. Argo CD takes the claim template size from the values and
+fails the sync when it differs from the StatefulSet's. Keep `ndbmtdGiB` as
+installed and, for a dedicated disk column volume, set `diskColumnVolumeGiB`
+to the installed volume size; or recreate the StatefulSets first and set these
+values to the new size.
+
+A failed Job stays for its log until the next upgrade. Running the upgrade again
+with the same list completes a partial run, and adds nothing when every file
+exists. A data node that cannot create a file, for example on a volume with too
+little free space, fails the `ADD DATAFILE` with NDB error 1509 and no node keeps
+the file; that data node's log names the cause. Free the space or grow the
+volume, then run the upgrade again.
+
+The Job waits up to `timeoutsMinutes.tablespaceDataFiles` (120 minutes) for its
+MySQL server to log in, and retries an add that long while data nodes restart.
+Before that, its init container waits without a time limit for a started data
+node in every node group. While a node group has none, the Job stays running and
+adds no file, and an Argo CD sync stays Running with it; the Job goes on once
+the node group has a started node.
+Writing the files has no limit, as an interrupted write leaves its outcome
+unknown. RonDB allocates and zeroes each file in full before it is used. Where
+the filesystem can allocate and zero a range (`fallocate`), as ext4 does, this
+is fast: a 4 GiB file took 0.2 seconds in a test. Otherwise RonDB writes every
+page. Helm waits for a hook Job only up to `--timeout` (5 minutes by default),
+and Flux up to the
+HelmRelease's `spec.upgrade.timeout` (else `spec.timeout`). Under Argo CD the
+Job is a PostSync hook: it runs on every sync of the whole application while the
+list is not empty, reading the files once when none is missing. A sync of
+selected resources skips hooks. Argo CD renders the chart as an install unless
+`mode` (or `global._hopsworks.mode`) is `upgrade`: set it once the cluster is
+installed, or a sync publishes the list and adds no file.
+
+A restore into a new cluster creates `ts_1` from that cluster's values, not from
+the backup: give it the same file values, or a `ts_1` at least as large. The
+initial start of an in-place restore creates every listed file. Larger
+tablespaces need more `DiskPageBufferMemory`: see
+`rondbConfig.InitialTablespaceExtentSizeMiB` in `values.schema.json`.
+
 ## RDRS probe port
 
 RDRS answers `/0.1.0/ping` and `/0.1.0/health` on two ports:

@@ -19,6 +19,10 @@
 #   only; upgrades of existing clusters are never blocked by it.
 # Part 4 — InitialTablespaceExtentSizeMiB: 1 MiB by default and when the
 #   key is absent; only powers of two up to 64 render.
+# Part 5 — InitialTablespaceAdditionalDataFilesGiB (RONDB-1175): an empty or
+#   absent list renders as before; listed files follow file 0 in the
+#   InitialTablespace line and, with file 0, must fit within diskColumnGiB,
+#   which alone sizes the volumes.
 
 set -euo pipefail
 
@@ -280,6 +284,57 @@ done
 assert "a fractional extent size is not accepted" \
   "render_fails 'InitialTablespaceExtentSizeMiB' \
     --set-json rondbConfig.InitialTablespaceExtentSizeMiB=1.5"
+
+echo "Part 5 — additional tablespace data files"
+
+FILES=rondbConfig.InitialTablespaceAdditionalDataFilesGiB
+# Lines that change with any value or with config.ini: the rollout target on
+# the StatefulSets and the config hash in the pod templates. Secret values
+# for the MySQL users come from randAlphaNum on every render.
+without_value_hashes() {
+  grep -v -E -e 'rondb\.hopsworks\.ai/rollout-target: ' -e 'configIniHash: ' \
+    -e '^  [A-Za-z0-9_.-]+: "[A-Za-z0-9+/=]+"$' "$1"
+}
+
+render "$WORK_DIR/files-default.yaml" --set mode=install \
+  --set resources.requests.storage.diskColumnGiB=250 --show-only templates/ndbd.yaml
+render "$WORK_DIR/files-absent.yaml" --set mode=install \
+  --set resources.requests.storage.diskColumnGiB=250 --show-only templates/ndbd.yaml \
+  --set "$FILES=null"
+assert "an absent list renders the data nodes as the empty default (no restart)" \
+  "diff <(grep -v 'rollout-target: ' '$WORK_DIR/files-default.yaml') <(grep -v 'rollout-target: ' '$WORK_DIR/files-absent.yaml') > /dev/null"
+
+render "$WORK_DIR/files-none.yaml" --set mode=install \
+  --set resources.requests.storage.diskColumnGiB=250 \
+  --set rondbConfig.InitialTablespaceSizeGiB=247
+assert "the empty default lists file 0 only" \
+  "grep -Eq '^ *InitialTablespace=name=ts_1;extent_size=1M;ts_1_data_file_0\.dat:247G$' '$WORK_DIR/files-none.yaml'"
+
+# --set-json passes the sizes as a values file does (floats). 247 + 1 + 2
+# fills diskColumnGiB exactly.
+render "$WORK_DIR/files-two.yaml" --set mode=install \
+  --set resources.requests.storage.diskColumnGiB=250 \
+  --set rondbConfig.InitialTablespaceSizeGiB=247 --set-json "$FILES=[1,2]"
+assert "listed files follow file 0 in list order" \
+  "grep -Eq '^ *InitialTablespace=name=ts_1;extent_size=1M;ts_1_data_file_0\.dat:247G;ts_1_data_file_1\.dat:1G;ts_1_data_file_2\.dat:2G$' '$WORK_DIR/files-two.yaml'"
+assert "the list keeps the blank line above the directive" \
+  "grep -B1 'InitialTablespace=' '$WORK_DIR/files-two.yaml' | head -1 | grep -q '^ *$'"
+assert "the list changes nothing else in the render, volume sizes included" \
+  "diff <(without_value_hashes '$WORK_DIR/files-none.yaml' | grep -v 'InitialTablespace=') <(without_value_hashes '$WORK_DIR/files-two.yaml' | grep -v 'InitialTablespace=') > /dev/null && [ \"\$(dc_claim_sizes '$WORK_DIR/files-two.yaml')\" = 259Gi ]"
+
+assert "files beyond diskColumnGiB fail the render" \
+  "render_fails 'add up to 251 GiB, more than resources.requests.storage.diskColumnGiB (250)' \
+    --set resources.requests.storage.diskColumnGiB=250 \
+    --set rondbConfig.InitialTablespaceSizeGiB=248 --set-json '$FILES=[1,2]'"
+assert "with the default InitialTablespaceSizeGiB file 0 fills diskColumnGiB, so any file fails" \
+  "render_fails 'add up to 251 GiB, more than resources.requests.storage.diskColumnGiB (250)' \
+    --set resources.requests.storage.diskColumnGiB=250 --set-json '$FILES=[1]'"
+
+# An unbounded entry would overflow the fit check's sum and render.
+for sizes in '[0]' '[1.5]' '[\"4G\"]' '[16385]' '[9223372036854775807]'; do
+  assert "$sizes is not an accepted list" \
+    "render_fails 'InitialTablespaceAdditionalDataFilesGiB' --set-json '$FILES=$sizes'"
+done
 
 echo
 echo "passed: $PASS  failed: $FAIL"
