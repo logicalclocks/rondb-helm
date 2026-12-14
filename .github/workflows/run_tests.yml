@@ -106,6 +106,12 @@ jobs:
         - name: Disk-column sizing tests
           run: ./test_scripts/disk-columns-sizing-test.sh
 
+        - name: Tablespace volume check tests
+          run: ./test_scripts/tablespace-volume-check-test.sh
+
+        - name: Tablespace data file hook tests
+          run: ./test_scripts/tablespace-data-files-test.sh
+
         - name: Helm template
           if: always()
           run: |
@@ -503,7 +509,7 @@ jobs:
 
       # This script will also remove all clusters & namespaces
       - name: Run lifecycle test
-        timeout-minutes: 30
+        timeout-minutes: 45
         run: |
           ./test_scripts/lifecycle-test.sh \
             $CLUSTER_A_NAME \

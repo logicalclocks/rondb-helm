@@ -114,6 +114,20 @@ See [Backups](docs/backups.md) for this.
 
 See [Global Replication](docs/global_replication.md) for this.
 
+## Growing the disk data tablespace
+
+`rondbConfig.InitialTablespaceAdditionalDataFilesGiB` lists the sizes in GiB of
+the `ts_1` data files after `ts_1_data_file_0.dat`. A new cluster creates them
+at its initial start. An upgrade adds the missing ones online through the Job
+`rondb-tablespace-data-files` (a post-upgrade hook, PostSync under Argo CD).
+Only append to the list: RonDB cannot resize or drop a data file in use.
+
+Growing the volumes is manual. With Helm or Flux, an upgrade refuses before any
+change while a data node PVC is smaller than the values need; Argo CD skips
+this check. The
+[RonDB documentation](https://docs.rondb.com/rondb_helm/#growing-the-disk-data-tablespace)
+gives the procedure, the volume growth steps and the Argo CD settings.
+
 ## RDRS probe port
 
 RDRS answers `/0.1.0/ping` and `/0.1.0/health` on two ports:
