@@ -22,7 +22,8 @@
 # Part 5 — InitialTablespaceAdditionalDataFilesGiB (RONDB-1175): an empty or
 #   absent list renders as before; listed files follow file 0 in the
 #   InitialTablespace line and, with file 0, must fit within diskColumnGiB,
-#   which alone sizes the volumes.
+#   which alone sizes the volumes. At most 32 entries, which keep that line
+#   under MGMd's 1023 characters.
 
 set -euo pipefail
 
@@ -344,6 +345,22 @@ for sizes in '[0]' '[1.5]' '["4G"]' '[16384]' '[9223372036854775807]'; do
   assert "$sizes is not an accepted list" \
     "render_fails 'InitialTablespaceAdditionalDataFilesGiB' $ROOM --set-json '$FILES=$sizes'"
 done
+
+# MGMd reads config.ini into a 1024-byte line buffer and refuses the whole
+# configuration when the InitialTablespace line is longer than 1023
+# characters. The schema's cap of 32 entries keeps it under that: with 64M
+# extents and 16383 GiB entries, the largest the schema accepts, and a file 0
+# of 9999999 GiB the line is 992 characters, room for 31 more digits of file 0.
+LIST32="[$(printf '16383,%.0s' {1..31})16383]"
+LIST33="[$(printf '1,%.0s' {1..32})1]"
+render "$WORK_DIR/files-32.yaml" --set rondbConfig.InitialTablespaceExtentSizeMiB=64 \
+  --set rondbConfig.InitialTablespaceSizeGiB=9999999 \
+  --set resources.requests.storage.diskColumnGiB=10524255 --set-json "$FILES=$LIST32"
+LINE32=$(grep -o 'InitialTablespace=[^ ]*' "$WORK_DIR/files-32.yaml" | head -1)
+assert "32 entries at the widest sizes render a line of at most 1023 characters" \
+  '[[ "$LINE32" == *";ts_1_data_file_32.dat:16383G" ]] && [ "${#LINE32}" -le 1023 ]'
+assert "33 entries are not an accepted list" \
+  "render_fails 'InitialTablespaceAdditionalDataFilesGiB' $ROOM --set-json '$FILES=$LIST33'"
 
 echo
 echo "passed: $PASS  failed: $FAIL"

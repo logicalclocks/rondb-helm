@@ -29,6 +29,24 @@ rounds: each round adds 3% of the previous round's increase. */}}
 {{- $volumeGiB }}
 {{- end }}
 
+{{- /* What the size the check compares against is made of, in GiB, for the
+refusal message. Every upgrade with a list runs the check, so a larger memory
+or log size alone can be what no longer fits. */}}
+{{- define "rondb.tablespace.volumeParts" -}}
+{{- $storage := .Values.resources.requests.storage }}
+{{- $diskColumnGiB := int $storage.diskColumnGiB }}
+{{- if $storage.classes.diskColumns }}
+{{- $needGiB := include "rondb.ndbmtd.diskColumnComputedGiB" . | int }}
+{{- printf "ts_1 %d GiB (diskColumnGiB) and filesystem %d GiB" $diskColumnGiB (sub $needGiB $diskColumnGiB) }}
+{{- else }}
+{{- $contentGiB := add (include "rondb.ndbmtd.nonDiskColumnGiB" . | int) $diskColumnGiB }}
+{{- $needGiB := include "rondb.tablespace.sharedVolumeGiB" . | int }}
+{{- printf "local checkpoints %d GiB (limits.memory.ndbmtdsMiB), redo log %d GiB (redoLogGiB), undo logs %d GiB (2 x undoLogsGiB), logs %d GiB (logGiB), ts_1 %d GiB (diskColumnGiB) and filesystem %d GiB"
+    (include "rondb.ndbmtd.lcpGiB" . | int) (int $storage.redoLogGiB) (mul (int $storage.undoLogsGiB) 2)
+    (int $storage.logGiB) $diskColumnGiB (sub $needGiB $contentGiB) }}
+{{- end }}
+{{- end }}
+
 {{- /* One "- <refusal>" line per data node PVC that is smaller than these
 values need, nothing when the upgrade may go ahead. .pvc maps PVC names to
 the objects lookup returned; a PVC that is not among them, or whose capacity

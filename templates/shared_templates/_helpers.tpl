@@ -91,13 +91,18 @@ storageClassName: {{ .Values.resources.requests.storage.classes.diskColumns | qu
 {{ end }}
 {{- end }}
 
-{{- /* GiB a data node volume holds besides the disk data tablespace. */}}
-{{- define "rondb.ndbmtd.nonDiskColumnGiB" -}}
+{{- /* GiB of local checkpoints a data node volume holds. */}}
+{{- define "rondb.ndbmtd.lcpGiB" -}}
 {{- $memoryGiB := div .Values.resources.limits.memory.ndbmtdsMiB 1024 | int }}
 {{- /* mulf, not mul: sprig's integer functions truncate every argument,
 so (mul $memoryGiB 2.25) is 2 x memory and under-counts the LCP budget. */}}
+{{- mulf $memoryGiB 2.25 | ceil | int }}
+{{- end }}
+
+{{- /* GiB a data node volume holds besides the disk data tablespace. */}}
+{{- define "rondb.ndbmtd.nonDiskColumnGiB" -}}
 {{- add
-    (mulf $memoryGiB 2.25 | ceil | int)
+    (include "rondb.ndbmtd.lcpGiB" . | int)
     .Values.resources.requests.storage.redoLogGiB
     (mul .Values.resources.requests.storage.undoLogsGiB 2)
     .Values.resources.requests.storage.logGiB

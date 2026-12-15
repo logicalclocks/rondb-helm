@@ -15,6 +15,6 @@
 {{- end }}
 {{- $refusals := include "rondb.tablespace.volumeErrors" (dict "root" $ "pvc" $pvcs) }}
 {{- if $refusals }}
-{{- fail (printf "\n\nERROR: the upgrade is refused before any change:%s\nSee \"Growing the disk data tablespace\" in the rondb-helm README.\n" $refusals) }}
+{{- fail (printf "\n\nERROR: the upgrade is refused before any change:%s\nThat size is the sum of %s; a larger value for any of them can need larger volumes.\nGrow the volumes first, as \"Growing the disk data tablespace\" in the rondb-helm README describes.\n" $refusals (include "rondb.tablespace.volumeParts" .)) }}
 {{- end }}
 {{- end }}

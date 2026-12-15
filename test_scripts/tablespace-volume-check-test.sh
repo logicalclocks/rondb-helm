@@ -5,8 +5,8 @@
 # Tests for the disk data tablespace volume check (RONDB-1175). Needs helm,
 # bash and python3; no cluster.
 #
-# Part 1 — rendering: the volume sizes the check needs, and renders that
-#   cannot read the cluster.
+# Part 1 — rendering: the volume sizes the check needs, the parts its
+#   refusal lists for them, and renders that cannot read the cluster.
 # Part 2 — a fixture matrix through the helper
 #   rondb.tablespace.volumeErrors, given the PVCs lookup would return.
 #
@@ -59,6 +59,23 @@ install_accepts() { # <ndbmtdGiB>
 }
 assert "shared volume size is the smallest a fresh install accepts" \
   'install_accepts "$REQUIRED_SHARED_GIB" && ! install_accepts "$((REQUIRED_SHARED_GIB - 1))"'
+
+# The refusal lists what the size is made of; the parts add up to it.
+cat > "$CHART/templates/zz_volume_parts.yaml" <<'TPL'
+# parts={{ include "rondb.tablespace.volumeParts" . }}
+TPL
+parts_sum() { # <output-file>: the sum of the "<n> GiB" parts in the render
+  grep '^# parts=' "$1" | grep -o '[0-9]* GiB' | awk '{ sum += $1 } END { print sum }'
+}
+render "$WORK_DIR/parts_shared.yaml" -s templates/zz_volume_parts.yaml \
+  --set-json 'rondbConfig.InitialTablespaceAdditionalDataFilesGiB=[1,1]'
+render "$WORK_DIR/parts_dc.yaml" -s templates/zz_volume_parts.yaml \
+  --set resources.requests.storage.classes.diskColumns=csi-rbd \
+  --set-json 'rondbConfig.InitialTablespaceAdditionalDataFilesGiB=[1,1]'
+assert "shared volume: the listed parts add up to the needed size" \
+  '[ "$(parts_sum "$WORK_DIR/parts_shared.yaml")" = "$REQUIRED_SHARED_GIB" ] && grep -q "local checkpoints" "$WORK_DIR/parts_shared.yaml"'
+assert "dedicated volume: the listed parts add up to the needed size" \
+  '[ "$(parts_sum "$WORK_DIR/parts_dc.yaml")" = "$REQUIRED_DC_GIB" ] && ! grep -q "local checkpoints" "$WORK_DIR/parts_dc.yaml"'
 
 # Without a cluster, lookup returns no PVC and the check refuses nothing.
 # forceNodeGroupChange skips the node group count, the chart's other lookup.

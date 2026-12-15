@@ -121,10 +121,16 @@ the `ts_1` data files after `ts_1_data_file_0.dat`. A new cluster creates them
 at its initial start. An upgrade adds the missing ones online through the Job
 `rondb-tablespace-data-files` (a post-upgrade hook, PostSync under Argo CD).
 Only append to the list: RonDB cannot resize or drop a data file in use.
+The list takes at most 32 entries, since MGMd refuses a `config.ini` line
+longer than 1023 characters and the `InitialTablespace` line names every file:
+grow in few, large steps. Past 32, `ts_1` grows only through a backup and a
+restore into a new cluster whose values list fewer, larger files.
 
 Growing the volumes is manual. With Helm or Flux, an upgrade refuses before any
 change while a data node PVC is smaller than the values need; Argo CD skips
-this check. The
+this check. Once the list is set, every upgrade runs the check, and the size
+also counts the local checkpoints and the redo, undo and log sizes, so raising
+one of those can be refused too; the refusal lists each part. The
 [RonDB documentation](https://docs.rondb.com/rondb_helm/#growing-the-disk-data-tablespace)
 gives the procedure, the volume growth steps and the Argo CD settings.
 
