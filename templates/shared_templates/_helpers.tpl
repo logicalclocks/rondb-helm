@@ -91,18 +91,37 @@ storageClassName: {{ .Values.resources.requests.storage.classes.diskColumns | qu
 {{ end }}
 {{- end }}
 
+{{- /* GiB of local checkpoints a data node volume holds. */}}
+{{- define "rondb.ndbmtd.lcpGiB" -}}
+{{- $memoryGiB := div .Values.resources.limits.memory.ndbmtdsMiB 1024 | int }}
+{{- /* mulf, not mul: sprig's integer functions truncate every argument,
+so (mul $memoryGiB 2.25) is 2 x memory and under-counts the LCP budget. */}}
+{{- mulf $memoryGiB 2.25 | ceil | int }}
+{{- end }}
+
+{{- /* GiB a data node volume holds besides the disk data tablespace. */}}
+{{- define "rondb.ndbmtd.nonDiskColumnGiB" -}}
+{{- add
+    (include "rondb.ndbmtd.lcpGiB" . | int)
+    .Values.resources.requests.storage.redoLogGiB
+    (mul .Values.resources.requests.storage.undoLogsGiB 2)
+    .Values.resources.requests.storage.logGiB
+}}
+{{- end }}
+
+{{- /* GiB a new dedicated disk column volume gets. */}}
+{{- define "rondb.ndbmtd.diskColumnComputedGiB" -}}
+{{- $diskColumnGiB := int .Values.resources.requests.storage.diskColumnGiB }}
+{{- /* Filesystem overhead grows with the volume: ~1.6% inode tables plus the
+journal on ext4. 3% + 2 GiB keeps the diskColumnGiB tablespace file within
+the usable capacity (RONDB-1154). */}}
+{{- add $diskColumnGiB (div (mul $diskColumnGiB 3) 100) 2 }}
+{{- end }}
+
 {{ define "rondb.ndbmtd.storageSize" -}}
 {{- $ := .root }}
 {{- if include "rondb.isInstall" $ }}
-{{- $memoryGiB := div $.Values.resources.limits.memory.ndbmtdsMiB 1024 | int }}
-{{- /* mulf, not mul: sprig's integer functions truncate every argument,
-so (mul $memoryGiB 2.25) is 2 x memory and under-counts the LCP budget. */}}
-{{- $requiredStorage := add
-    (mulf $memoryGiB 2.25 | ceil | int)
-    $.Values.resources.requests.storage.redoLogGiB
-    (mul $.Values.resources.requests.storage.undoLogsGiB 2)
-    $.Values.resources.requests.storage.logGiB
-}}
+{{- $requiredStorage := include "rondb.ndbmtd.nonDiskColumnGiB" $ | int }}
 {{- if not $.Values.resources.requests.storage.classes.diskColumns }}
 {{- /* "=" not ":=": a ":=" here would declare a new variable scoped to this
 if-block and the addition would never reach the comparison below. */}}
@@ -136,11 +155,7 @@ disk-column volume (RONDB-1154). */}}
 
 {{ define "rondb.ndbmtd.diskColumnStorageSize" -}}
 {{- $ := .root }}
-{{- $diskColumnGiB := int $.Values.resources.requests.storage.diskColumnGiB }}
-{{- /* Filesystem overhead grows with the volume: ~1.6% inode tables plus the
-journal on ext4. 3% + 2 GiB keeps the diskColumnGiB tablespace file within
-the usable capacity (RONDB-1154). */}}
-{{- $computedGiB := add $diskColumnGiB (div (mul $diskColumnGiB 3) 100) 2 }}
+{{- $computedGiB := include "rondb.ndbmtd.diskColumnComputedGiB" $ | int }}
 {{- /* A render without cluster access cannot read the size a cluster was
 installed with, and charts before 26.2.25 sized this volume differently
 (26.2.24: diskColumnGiB + 2 GiB). diskColumnVolumeGiB states the size of
@@ -387,8 +402,19 @@ spec:
 {{ end }}
 {{- end }}
 
-# This is an easy way to trigger rolling restarts of all RonDB Pods
+# This is an easy way to trigger rolling restarts of all RonDB Pods.
+# The ts_1 data files after ts_1_data_file_0.dat are left out, in the format
+# config.ini gives them: RonDB creates the InitialTablespace files only at an
+# initial start of the cluster and the post-upgrade Job adds a new file online,
+# so growing ts_1 restarts only MGMd (rondb.mgmdConfigIniHash).
 {{- define "rondb.configIniHash" -}}
+{{- $configIni := mustRegexReplaceAll "NodeActive *=.*" (tpl ($.Files.Get "files/configs/config.ini") $) "" -}}
+{{ mustRegexReplaceAll `;ts_1_data_file_[1-9][0-9]*\.dat:[0-9]+G` $configIni "" | sha256sum }}
+{{- end -}}
+
+# MGMd hashes every data file: it restarts to serve a changed list to the next
+# initial start, such as an in-place restore.
+{{- define "rondb.mgmdConfigIniHash" -}}
 {{ mustRegexReplaceAll "NodeActive *=.*" (tpl ($.Files.Get "files/configs/config.ini") $) "" | sha256sum }}
 {{- end -}}
 
