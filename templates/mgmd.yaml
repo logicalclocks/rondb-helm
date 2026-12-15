@@ -45,7 +45,7 @@ spec:
       labels:
         rondbService: {{ include "rondb.labels.rondbService.mgmd" $ }}
       annotations:
-        configIniHash: {{ include "rondb.configIniHash" $ }}
+        configIniHash: {{ include "rondb.mgmdConfigIniHash" $ }}
     spec:
       terminationGracePeriodSeconds: {{ include "rondb.gracePeriod" (dict "v" $.Values "component" "mgmds") }}
 {{- include "rondb.imagePullSecrets" . | indent 6 }}

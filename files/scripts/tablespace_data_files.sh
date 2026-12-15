@@ -24,6 +24,10 @@ GIB=1073741824
 log() { echo "[tablespace data files] $*"; }
 fail() { echo "[tablespace data files] ERROR: $*" >&2; exit 1; }
 
+# For a file the list cannot describe: another name, or a size that is not a
+# whole number of GiB.
+WAY_OUT="A file that holds data cannot be dropped: empty rondbConfig.InitialTablespaceAdditionalDataFilesGiB instead, then upgrades succeed again and ts_1 keeps every file. Growing ts_1 through the chart after that takes a backup and a restore into a new cluster whose ts_1_data_file_0.dat is at least as large as all the files together."
+
 # The files config.ini lists, in order, with their sizes in bytes.
 EXPECTED_NAMES=()
 EXPECTED_BYTES=()
@@ -144,7 +148,12 @@ for ((i = 1; i < ${#EXPECTED_NAMES[@]}; i++)); do
         MISSING+=("$i")
     elif [ "${HAVE[$name]}" != "${EXPECTED_BYTES[$i]}" ]; then
         print_inventory
-        fail "$name holds ${HAVE[$name]} bytes, the values give it ${EXPECTED_BYTES[$i]}: a data file cannot be resized"
+        if [ $((HAVE[$name] % GIB)) -eq 0 ]; then
+            fail "$name holds $((HAVE[$name] / GIB)) GiB, the values give it $((EXPECTED_BYTES[$i] / GIB)): a data file cannot be resized," \
+                "set entry $i of rondbConfig.InitialTablespaceAdditionalDataFilesGiB to $((HAVE[$name] / GIB))"
+        fi
+        fail "$name holds ${HAVE[$name]} bytes, not a whole number of GiB, so the list cannot give its size:" \
+            "drop it while it holds no data (ALTER TABLESPACE ts_1 DROP DATAFILE '$name'). $WAY_OUT"
     fi
 done
 for name in "${!HAVE[@]}"; do
@@ -155,8 +164,8 @@ for name in "${!HAVE[@]}"; do
     if [ "$known" != true ]; then
         print_inventory
         fail "ts_1 has $name, which rondbConfig.InitialTablespaceAdditionalDataFilesGiB does not list:" \
-            "list its size if it is the next ts_1_data_file_<n>.dat, else drop it while it holds no data:" \
-            "ALTER TABLESPACE ts_1 DROP DATAFILE '$name'"
+            "list its size if it is the next ts_1_data_file_<n>.dat, else drop it while it holds no data" \
+            "(ALTER TABLESPACE ts_1 DROP DATAFILE '$name'). $WAY_OUT"
     fi
 done
 

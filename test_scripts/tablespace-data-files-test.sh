@@ -70,6 +70,33 @@ render "$WORK_DIR/external.yaml" --set mode=upgrade \
   --set-json 'global={"_hopsworks":{"externalServices":{"rondb":{"external":true}}}}'
 assert "external RonDB: no Job" '! has_hook "$WORK_DIR/external.yaml"'
 
+# config_hashes <rendered-file>: "<name> <configIniHash>" per StatefulSet and
+# Deployment.
+config_hashes() {
+  python3 -I -c '
+import re, sys
+for doc in open(sys.argv[1]).read().split("\n---\n"):
+    kind = re.search(r"^kind: (StatefulSet|Deployment)$", doc, re.M)
+    name = re.search(r"^  name: (\S+)$", doc, re.M)
+    config_hash = re.search(r"^ +configIniHash: (\S+)$", doc, re.M)
+    if kind and name and config_hash:
+        print(name.group(1), config_hash.group(1))
+' "$1" | sort
+}
+config_hashes "$WORK_DIR/empty.yaml" > "$WORK_DIR/hashes_empty"
+config_hashes "$WORK_DIR/hook.yaml" > "$WORK_DIR/hashes_list"
+render "$WORK_DIR/file0.yaml" --set mode=upgrade --set rondbConfig.InitialTablespaceSizeGiB=3
+config_hashes "$WORK_DIR/file0.yaml" > "$WORK_DIR/hashes_file0"
+assert "without a list every pod has MGMd's configIniHash of the whole file: an upgrade to this chart restarts none" \
+  'grep -q "^mgmds " "$WORK_DIR/hashes_empty" && grep -q "^node-group-0 " "$WORK_DIR/hashes_empty" && grep -q "^mysqlds " "$WORK_DIR/hashes_empty" \
+   && [ "$(cut -d" " -f2 "$WORK_DIR/hashes_empty" | sort -u | wc -l)" -eq 1 ]'
+assert "a list changes MGMd's configIniHash: MGMd restarts to serve it to a later initial start" \
+  '[ "$(grep "^mgmds " "$WORK_DIR/hashes_list")" != "$(grep "^mgmds " "$WORK_DIR/hashes_empty")" ]'
+assert "a list keeps the configIniHash of every other pod: no data node or MySQLd restarts" \
+  'diff <(grep -v "^mgmds " "$WORK_DIR/hashes_empty") <(grep -v "^mgmds " "$WORK_DIR/hashes_list")'
+assert "another size of file 0 changes the configIniHash of every pod" \
+  '! grep -qxFf "$WORK_DIR/hashes_empty" "$WORK_DIR/hashes_file0"'
+
 # extract_script <rendered-file>: the add-data-files container's script.
 extract_script() {
   awk '
@@ -234,17 +261,25 @@ assert "file 0 larger than the values say: refused with its real size, nothing a
   '[ "$RC" -eq 1 ] && [ -z "$(alters)" ] && output_has "holds 3 GiB" && output_has "set rondbConfig.InitialTablespaceSizeGiB to 3"'
 
 run_case "$FILE0./ts_1_data_file_1.dat\t$((2 * G))\n"
-assert "a listed file of another size: refused, nothing added" \
-  '[ "$RC" -eq 1 ] && [ -z "$(alters)" ] && output_has "cannot be resized"'
+assert "a listed file of another size in whole GiB: refused with the entry to set, nothing added" \
+  '[ "$RC" -eq 1 ] && [ -z "$(alters)" ] && output_has "cannot be resized" \
+   && output_has "set entry 1 of rondbConfig.InitialTablespaceAdditionalDataFilesGiB to 2"'
+
+WAY_OUT="empty rondbConfig.InitialTablespaceAdditionalDataFilesGiB instead, then upgrades succeed again and ts_1 keeps every file"
+run_case "$FILE0$FILE1./ts_1_data_file_2.dat\t$((G + 1048576))\n"
+assert "a listed file whose size is not whole GiB: refused with the DROP DATAFILE statement and the way out, nothing added" \
+  '[ "$RC" -eq 1 ] && [ -z "$(alters)" ] && output_has "ts_1_data_file_2.dat holds $((G + 1048576)) bytes, not a whole number of GiB" \
+   && output_has "ALTER TABLESPACE ts_1 DROP DATAFILE '"'"'ts_1_data_file_2.dat'"'"'" && output_has "$WAY_OUT" \
+   && output_has "a restore into a new cluster whose ts_1_data_file_0.dat is at least as large as all the files together"'
 
 run_case "$FILE0$FILE2"
 assert "a later file without an earlier one: the earlier one added" \
   '[ "$RC" -eq 0 ] && [ "$(alters)" = "ts_1_data_file_1.dat 1" ]'
 
 run_case "$FILE0./extra.dat\t$G\n"
-assert "a file the list does not name: refused with the DROP DATAFILE statement, nothing added" \
+assert "a file the list does not name: refused with the DROP DATAFILE statement and the way out, nothing added" \
   '[ "$RC" -eq 1 ] && [ -z "$(alters)" ] && output_has "ts_1 has extra.dat" \
-   && output_has "ALTER TABLESPACE ts_1 DROP DATAFILE '"'"'extra.dat'"'"'"'
+   && output_has "ALTER TABLESPACE ts_1 DROP DATAFILE '"'"'extra.dat'"'"'" && output_has "$WAY_OUT"'
 
 run_case "$FILE0$FILE1$FILE2./ts_1_data_file_3.dat\t$G\n"
 assert "a file beyond the list with the chart's naming: refused" \

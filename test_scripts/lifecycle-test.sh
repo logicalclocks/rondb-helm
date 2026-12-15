@@ -9,13 +9,13 @@ This runs a test suite with the following steps:
 1.  [Test: generate data] Setup cluster A, generate data, verify the default extent size of ts_1
 2.  [Test: replicate from scratch] Setup cluster B, replicate A->B, verify data
 3.  Shut down cluster A
-4.  [Test: grow tablespace] Add two data files to B's ts_1 on upgrade, rerun it, verify an upgrade that outgrows the volumes is refused
+4.  [Test: grow tablespace] Add two data files to B's ts_1 on upgrade without a data node restart, rerun it, verify an upgrade that outgrows the volumes is refused
 5.  [Test: create backup] Create backup B from cluster B
 6+7. [Test: restore backup + replicate from primary's backup] Setup cluster C with another extent size and B's data files, restore backup B, replicate B->C, verify data and that ts_1 has C's extent size and data files
 8.  Shut down cluster B
 9.  [Test: replicate from 3rd party backup] Setup cluster D, restore B, replicate C->D, verify data
 10. [Test: in-place restore safeguard] Verify in-place restore rejected with existing restore jobs
-11. [Test: in-place restore] In-place restore backup B on cluster D, verify data restored, verify post-backup data gone
+11. [Test: in-place restore] In-place restore backup B on cluster D with two more data files, verify data restored, verify post-backup data gone and that ts_1 has the data files
 
 Essentially: A->B->C->D, then in-place restore on D
 EOF
@@ -104,9 +104,9 @@ verifyExtentSize() {
 }
 
 # verifyDataFiles <namespace> <GiB of each data file, from file 0>
-# Waits up to 10 minutes for the listing: with one data replica the data node
-# can still be restarting after the upgrade, and the MySQL server then lists no
-# file or does not answer.
+# Waits up to 10 minutes for the listing: while the upgrade restarts the MySQL
+# server or the only data node, the MySQL server lists no file or does not
+# answer.
 verifyDataFiles() {
     local namespace=$1 index=0 sizeGiB expected="" files deadline=$((SECONDS + 600))
     shift
@@ -126,8 +126,10 @@ verifyDataFiles() {
     echo "ts_1 data files in $namespace:" $files
 }
 
+# rondbPods <namespace> [<rondbService>]: name=uid of the pods of that service,
+# by default of MGMd and the data nodes.
 rondbPods() {
-    kubectl get pods -n "$1" -l 'rondbService in (mgmd,ndbmtd)' \
+    kubectl get pods -n "$1" -l "rondbService in (${2:-mgmd,ndbmtd})" \
         -o jsonpath='{range .items[*]}{.metadata.name}={.metadata.uid}{"\n"}{end}' | sort
 }
 
@@ -264,9 +266,9 @@ deleteCluster $CLUSTER_A_NAME
 ###########################
 
 # B's ts_1 has file 0 of diskColumnGiB (2 GiB). Raising diskColumnGiB to 4
-# leaves room for two more 1 GiB files on the 30 GiB data node volume. Helm
-# waits for the post-upgrade hook, which can finish before B's only data node
-# restarts with the new configuration or retry through that restart.
+# leaves room for two more 1 GiB files on the 30 GiB data node volume. The
+# list restarts MGMd, which serves it to a later initial start, and no data
+# node. Helm waits for the post-upgrade hook.
 growTablespace() {
     helm upgrade -i $CLUSTER_B_NAME \
         --namespace=$CLUSTER_B_NAME . \
@@ -276,9 +278,19 @@ growTablespace() {
         --set "resources.requests.storage.diskColumnGiB=4" \
         --set-json 'rondbConfig.InitialTablespaceAdditionalDataFilesGiB=[1,1]'
 }
+dataNodePodsBefore=$(rondbPods "$CLUSTER_B_NAME" ndbmtd)
+mgmdPodsBefore=$(rondbPods "$CLUSTER_B_NAME" mgmd)
 growTablespace
 kubectl rollout status statefulset/mysqlds -n "$CLUSTER_B_NAME" --timeout=5m
 verifyDataFiles "$CLUSTER_B_NAME" 2 1 1
+if [[ -z "$dataNodePodsBefore" || "$(rondbPods "$CLUSTER_B_NAME" ndbmtd)" != "$dataNodePodsBefore" ]]; then
+    echo "ERROR: growing ts_1 replaced data node pods" >&2
+    exit 1
+fi
+if [[ "$(rondbPods "$CLUSTER_B_NAME" mgmd)" == "$mgmdPodsBefore" ]]; then
+    echo "ERROR: growing ts_1 did not restart MGMd with the new data file list" >&2
+    exit 1
+fi
 
 # Nothing is missing, so the hook adds nothing
 growTablespace
@@ -456,7 +468,8 @@ CONFIGURED_READER_PASSWORD=$(openssl rand -hex 24)
 printf '%s' "$CONFIGURED_READER_PASSWORD" | kubectl create secret generic lifecycle-reader \
     --namespace="$CLUSTER_D_NAME" --from-file=password=/dev/stdin
 
-# Run in-place restore
+# Run in-place restore. It also lists two more data files for D's ts_1: no
+# Job adds files on a restore, its initial start creates them.
 helm upgrade -i $CLUSTER_D_NAME \
     --namespace=$CLUSTER_D_NAME . \
     --reuse-values \
@@ -464,6 +477,9 @@ helm upgrade -i $CLUSTER_D_NAME \
     --set-string "restoreFromBackup.backupId=$BACKUP_B_ID" \
     --set "restoreFromBackup.inPlace=true" \
     --set "restoreFromBackup.forceDataClear=true" \
+    --set "rondbConfig.InitialTablespaceSizeGiB=2" \
+    --set "resources.requests.storage.diskColumnGiB=4" \
+    --set-json 'rondbConfig.InitialTablespaceAdditionalDataFilesGiB=[1,1]' \
     --set-json 'mysql.users=[{
         "username": "configured_reader", "host": "%",
         "existingSecret": {"name": "lifecycle-reader", "key": "password"},
@@ -472,6 +488,7 @@ helm upgrade -i $CLUSTER_D_NAME \
 
 testStability $CLUSTER_D_NAME
 helm test -n $CLUSTER_D_NAME $CLUSTER_D_NAME --logs --filter name=verify-data
+verifyDataFiles "$CLUSTER_D_NAME" 2 1 1
 verifyReader "$CLUSTER_D_NAME" backup_reader "$BACKUP_READER_PASSWORD"
 verifyReader "$CLUSTER_D_NAME" configured_reader "$CONFIGURED_READER_PASSWORD"
 

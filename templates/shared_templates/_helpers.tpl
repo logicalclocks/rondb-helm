@@ -402,8 +402,19 @@ spec:
 {{ end }}
 {{- end }}
 
-# This is an easy way to trigger rolling restarts of all RonDB Pods
+# This is an easy way to trigger rolling restarts of all RonDB Pods.
+# The ts_1 data files after ts_1_data_file_0.dat are left out, in the format
+# config.ini gives them: RonDB creates the InitialTablespace files only at an
+# initial start of the cluster and the post-upgrade Job adds a new file online,
+# so growing ts_1 restarts only MGMd (rondb.mgmdConfigIniHash).
 {{- define "rondb.configIniHash" -}}
+{{- $configIni := mustRegexReplaceAll "NodeActive *=.*" (tpl ($.Files.Get "files/configs/config.ini") $) "" -}}
+{{ mustRegexReplaceAll `;ts_1_data_file_[1-9][0-9]*\.dat:[0-9]+G` $configIni "" | sha256sum }}
+{{- end -}}
+
+# MGMd hashes every data file: it restarts to serve a changed list to the next
+# initial start, such as an in-place restore.
+{{- define "rondb.mgmdConfigIniHash" -}}
 {{ mustRegexReplaceAll "NodeActive *=.*" (tpl ($.Files.Get "files/configs/config.ini") $) "" | sha256sum }}
 {{- end -}}
 

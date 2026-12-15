@@ -120,11 +120,21 @@ See [Global Replication](docs/global_replication.md) for this.
 the `ts_1` data files after `ts_1_data_file_0.dat`. A new cluster creates them
 at its initial start. An upgrade adds the missing ones online through the Job
 `rondb-tablespace-data-files` (a post-upgrade hook, PostSync under Argo CD).
+A change to the list restarts only the management server, which serves the list
+to a later initial start; the data nodes and MySQL servers keep running.
 Only append to the list: RonDB cannot resize or drop a data file in use.
 The list takes at most 32 entries, since MGMd refuses a `config.ini` line
 longer than 1023 characters and the `InitialTablespace` line names every file:
 grow in few, large steps. Past 32, `ts_1` grows only through a backup and a
 restore into a new cluster whose values list fewer, larger files.
+
+The Job fails every upgrade with a list while `ts_1` has a data file the list
+cannot describe: one added by hand under another name than
+`ts_1_data_file_<n>.dat`, or of a size that is not a whole number of GiB. Such
+a file can be dropped only while it holds no data. Otherwise empty the list:
+upgrades succeed again and `ts_1` keeps every file. Growing `ts_1` through the
+chart after that takes a backup and a restore into a new cluster whose
+`ts_1_data_file_0.dat` is at least as large as all the files together.
 
 Growing the volumes is manual. With Helm or Flux, an upgrade refuses before any
 change while a data node PVC is smaller than the values need; Argo CD skips
