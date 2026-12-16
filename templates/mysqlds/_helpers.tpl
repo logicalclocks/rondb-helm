@@ -316,6 +316,27 @@ true
 {{- end -}}
 {{- end -}}
 
+{{/*
+The external Service's type: serviceType when set, else LoadBalancer when managed and NodePort when
+not; empty while the Service is off. ClusterIP serves clients that reach the Service by its cluster
+name, such as a gateway in front of the cluster, with no load balancer and no node port.
+*/}}
+{{- define "mysqld.serviceType" -}}
+{{- if include "mysqld.loadBalancersEnabled" . -}}
+{{- $type := .Values.meta.mysqld.externalLoadBalancer.serviceType | default "" -}}
+{{- if and (eq $type "ClusterIP") (include "mysqld.unmanagedLoadBalancers" .) (include "rondb.isAWS" .) -}}
+{{- fail "meta.mysqld.externalLoadBalancer.serviceType ClusterIP cannot be used with unmanaged load balancers on AWS: the AWS target group reaches the Service through its node port" -}}
+{{- end -}}
+{{- if $type -}}
+{{- $type -}}
+{{- else if include "mysqld.managedLoadBalancers" . -}}
+LoadBalancer
+{{- else -}}
+NodePort
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "rdrs.loadBalancersEnabled" -}}
 {{- if and .Values.meta .Values.meta.rdrs .Values.meta.rdrs.externalLoadBalancer .Values.meta.rdrs.externalLoadBalancer.enabled -}}
 true
@@ -334,6 +355,27 @@ true
 {{- if include "rdrs.loadBalancersEnabled" . -}}
 {{- if not .Values.meta.rdrs.externalLoadBalancer.managed -}}
 true
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The external Service's type: serviceType when set, else LoadBalancer when managed and NodePort when
+not; empty while the Service is off. ClusterIP serves clients that reach the Service by its cluster
+name, such as a gateway in front of the cluster, with no load balancer and no node port.
+*/}}
+{{- define "rdrs.serviceType" -}}
+{{- if include "rdrs.loadBalancersEnabled" . -}}
+{{- $type := .Values.meta.rdrs.externalLoadBalancer.serviceType | default "" -}}
+{{- if and (eq $type "ClusterIP") (include "rdrs.unmanagedLoadBalancers" .) (include "rondb.isAWS" .) -}}
+{{- fail "meta.rdrs.externalLoadBalancer.serviceType ClusterIP cannot be used with unmanaged load balancers on AWS: the AWS target group reaches the Service through its node port" -}}
+{{- end -}}
+{{- if $type -}}
+{{- $type -}}
+{{- else if include "rdrs.managedLoadBalancers" . -}}
+LoadBalancer
+{{- else -}}
+NodePort
 {{- end -}}
 {{- end -}}
 {{- end -}}

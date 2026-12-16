@@ -323,13 +323,14 @@ metadata:
     {{ $k }}: {{ $v | quote }}
 {{- end }}
 spec:
-  {{- if include "mysqld.managedLoadBalancers" . }}
+  {{- $serviceType := include "mysqld.serviceType" . }}
+  {{- if eq $serviceType "LoadBalancer" }}
   type: LoadBalancer
 {{- if .Values.meta.mysqld.externalLoadBalancer.class }}
   loadBalancerClass: {{ .Values.meta.mysqld.externalLoadBalancer.class }}
 {{- end }}
-{{- else if include "mysqld.unmanagedLoadBalancers" . }}
-  type: NodePort
+{{- else }}
+  type: {{ $serviceType }}
 {{- end }}
   selector:
     rondbService: {{ include "rondb.labels.rondbService.mysqld" $ }}
@@ -337,7 +338,7 @@ spec:
     - protocol: TCP
       port: {{ .Values.meta.mysqld.externalLoadBalancer.port }}
       targetPort: 3306
-      {{- if and (include "mysqld.unmanagedLoadBalancers" .) .Values.meta.mysqld.externalLoadBalancer.nodePort }}
+      {{- if and (eq $serviceType "NodePort") .Values.meta.mysqld.externalLoadBalancer.nodePort }}
       nodePort: {{ .Values.meta.mysqld.externalLoadBalancer.nodePort | int }}
       {{- end }}
 {{- end }}
