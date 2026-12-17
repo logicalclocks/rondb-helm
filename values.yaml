@@ -242,9 +242,13 @@ mysql:
   clusterUser: helm
   config:
     disabledStorageEngines: ''
+    innodbBufferPoolSize: 64M
+    innodbLogBufferSize: 16M
     maxConnectErrors: '9223372036854775807'
     maxConnections: 512
     maxPreparedStmtCount: 65530
+    tableOpenCache: 1000
+    tableOpenCacheInstances: 4
   credentialsSecretName: mysql-passwords
   exporter:
     enabled: false

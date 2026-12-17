@@ -1223,6 +1223,29 @@
                             "type": "string",
                             "description": "Comma-separated storage engines that tables cannot be created with on the MySQLd StatefulSet (disabled_storage_engines), e.g. 'InnoDB,MyISAM,MEMORY'. A table in a local engine lives on one MySQLd only, so clients that may land on any MySQLd should only create NDB tables. Not applied to the DDL MySQLd, binlog servers, replica appliers or the setup Jobs, which may need local temporary tables. Note that CREATE TEMPORARY TABLE uses InnoDB by default and fails on a MySQLd where InnoDB is disabled. Applied only when meta.ddlMySQLd.enabled: without a DDL MySQLd the serving MySQLds run the DDL, migrations and local temporary tables themselves, so nothing is disabled. Empty disables nothing.",
                             "default": ""
+                        },
+                        "tableOpenCache": {
+                            "type": "integer",
+                            "description": "Number of open tables the MySQL servers cache (table_open_cache). A cached handler of an NDB table also holds NDB API buffers of its own once a query has read through it, about 80 KB with them, so this bounds most of the memory a MySQLd grows to. The MySQL default of 4000 does not fit in the default memory limit of resources.limits.memory.mysqldMiB; raise the two together.",
+                            "default": 1000,
+                            "minimum": 1
+                        },
+                        "tableOpenCacheInstances": {
+                            "type": "integer",
+                            "description": "Number of partitions of the table cache (table_open_cache_instances). Each partition caches its own handler of a table, so fewer partitions hold fewer copies of the same table.",
+                            "default": 4,
+                            "minimum": 1,
+                            "maximum": 64
+                        },
+                        "innodbBufferPoolSize": {
+                            "type": "string",
+                            "description": "InnoDB buffer pool size (innodb_buffer_pool_size). InnoDB holds only the MySQL data dictionary and local temporary tables, so it needs far less than the MySQL default of 128M.",
+                            "default": "64M"
+                        },
+                        "innodbLogBufferSize": {
+                            "type": "string",
+                            "description": "InnoDB log buffer size (innodb_log_buffer_size), 64M by default in MySQL.",
+                            "default": "16M"
                         }
                     }
                 }
