@@ -10,29 +10,28 @@
   additive, and only users with a customer-provided existingSecret get their
   password converged via ALTER USER.
 
-  Argo CD note: under Argo, `.Release.Revision` is constant, so the Job name
-  only changes with the content hash of mysql.users (Secret *contents* cannot
-  be hashed in — Argo renders without cluster access). Rotating a password in
-  an existingSecret therefore requires bumping that user's
-  existingSecret.rotationId alongside the Secret change: it is part of
-  mysql.users, so it changes the Job name and forces a re-run whose ALTER USER
-  converges the MySQL password to the Secret. Without the bump, the completed
-  Job (immutable, same name) is retained and the rotation is not applied.
-  On ordinary Helm upgrades the release revision gives this Job a new name.
-  Argo customers must set `mode=upgrade` so `rondb.isUpgrade` resolves true.
+  Helm advances the revision on each upgrade. Argo CD renders mode=upgrade
+  at a fixed revision, so any change to the immutable pod template needs
+  to change the hash. Keep mysql.users in the hash too. The pod references
+  Secrets by name and key, so rotating a password under Argo CD requires
+  bumping existingSecret.rotationId even though the pod stays the same.
 */}}
 {{- if and (include "rondb.isUpgrade" .) .Values.mysql.users (not (include "rondb.restoreFromBackup.isInPlace" .)) }}
+{{- $podTemplate := include "rondb.mysql.setupUsersPodTemplate" . }}
+{{- $hash := list .Values.mysql.users $podTemplate | toJson | sha256sum | trunc 8 }}
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: setup-mysql-users-{{ .Release.Revision }}-{{ toJson .Values.mysql.users | sha256sum | trunc 8 }}
+  name: setup-mysql-users-{{ .Release.Revision }}-{{ $hash }}
   namespace: {{ .Release.Namespace }}
 spec:
   backoffLimit: 60
   parallelism: 1
-  # Ordinary Helm upgrades create a new Job for each release revision.
   ttlSecondsAfterFinished: 86400
-  template:
+  template:{{ $podTemplate }}
+{{- end }}
+
+{{- define "rondb.mysql.setupUsersPodTemplate" }}
     metadata:
       labels:
         rondbService: {{ include "rondb.labels.rondbService.setup-mysqld" $ }}

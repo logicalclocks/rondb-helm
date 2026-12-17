@@ -13,7 +13,7 @@
 #   at the customer's Secret instead. ALTER USER (password convergence)
 #   renders only for existingSecret users.
 # Part 2 — ordinary upgrades use a dedicated Job when users are declared.
-#   Its name changes with the user list.
+#   Its name changes with the user list or the pod template.
 # Part 3 — on in-place restore, the setup Job waits for the native restore
 #   and applies the configured users itself.
 # Part 4 — validation: colliding/duplicate usernames and self-referencing
@@ -61,6 +61,22 @@ mysql_manifest() { # <render-file> <template-filename>
   awk -v source="# Source: rondb/templates/mysqlds/$2" '$0 == source, /^---$/' "$1"
 }
 
+users_job_name() {
+  local file="$WORK_DIR/$1.yaml" name
+  name=$(mysql_manifest "$file" setup_users_job.yaml | sed -n 's/^  name: //p')
+  if [[ ! $name =~ ^setup-mysql-users-1-[a-f0-9]{8}$ ]]; then
+    echo "Expected one users Job at revision 1 in $file, got: $name" >&2
+    return 1
+  fi
+  echo "$name"
+}
+
+job_name_changed() {
+  local name
+  name=$(users_job_name "$1") || return 1
+  [[ "$name" != "$NAME_BASE" ]]
+}
+
 echo "=== install: generated + existingSecret users ==="
 render "$WORK_DIR/install.yaml" --set-json "mysql.users=[$GENERATED_USER,$EXTERNAL_USER]"
 mysql_manifest "$WORK_DIR/install.yaml" secrets.yaml > "$WORK_DIR/secret.yaml"
@@ -80,7 +96,8 @@ assert "no users Job on install" '[[ $(count "name: setup-mysql-users" $WORK_DIR
 assert "install setup Job present on install" '[[ $(count "name: setup-mysqld-dont-remove" $WORK_DIR/install.yaml) -ge 1 ]]'
 
 echo "=== upgrade: users Job renders, setup Job does not ==="
-render "$WORK_DIR/upgrade.yaml" --set mode=upgrade --set-json "mysql.users=[$GENERATED_USER,$EXTERNAL_USER]"
+UPGRADE_FLAGS=(--set mode=upgrade --set-json "mysql.users=[$GENERATED_USER,$EXTERNAL_USER]")
+render "$WORK_DIR/upgrade.yaml" "${UPGRADE_FLAGS[@]}"
 assert "users Job renders on upgrade" '[[ $(count "name: setup-mysql-users-" $WORK_DIR/upgrade.yaml) == 1 ]]'
 assert "install setup Job absent on upgrade" '[[ $(count "name: setup-mysqld-dont-remove" $WORK_DIR/upgrade.yaml) == 0 ]]'
 mysql_manifest "$WORK_DIR/upgrade.yaml" setup_users_job.yaml > "$WORK_DIR/usersjob.yaml"
@@ -91,20 +108,31 @@ assert "users Job SQL-escapes passwords" '[[ $(count "MY_PW//" $WORK_DIR/usersjo
 assert "users Job runs as wait-init-jobs-sa on upgrade" 'grep -q "serviceAccountName: wait-init-jobs-sa[[:space:]]*$" "$WORK_DIR/usersjob.yaml"'
 assert "users Job has no restore wait on upgrade" '[[ $(count "name: wait-restore-backup" "$WORK_DIR/usersjob.yaml") == 0 ]]'
 
-echo "=== upgrade: Job name changes with the user list (Argo immutable Jobs) ==="
-render "$WORK_DIR/upgrade2.yaml" --set mode=upgrade --set-json "mysql.users=[$GENERATED_USER]"
-NAME1=$(grep -o "setup-mysql-users-[0-9]*-[a-f0-9]*" "$WORK_DIR/upgrade.yaml" | head -1)
-NAME2=$(grep -o "setup-mysql-users-[0-9]*-[a-f0-9]*" "$WORK_DIR/upgrade2.yaml" | head -1)
-assert "different user lists yield different Job names" '[[ -n "$NAME1" && -n "$NAME2" && "$NAME1" != "$NAME2" ]]'
+echo "=== upgrade: Argo CD renders at a fixed revision ==="
+NAME_BASE=$(users_job_name upgrade)
+JOB_FLAGS=("${UPGRADE_FLAGS[@]}" --show-only templates/mysqlds/setup_users_job.yaml)
+render "$WORK_DIR/repeat.yaml" "${JOB_FLAGS[@]}"
+assert "identical inputs keep the Job name" '[[ $(users_job_name repeat) == "$NAME_BASE" ]]'
+
+render "$WORK_DIR/image.yaml" "${JOB_FLAGS[@]}" --set-string images.rondb.tag=26.02.16
+assert "both containers use the overridden image" '[[ $(count "image: .*:26\.02\.16$" "$WORK_DIR/image.yaml") == 2 ]]'
+assert "image change alone changes the Job name" 'job_name_changed image'
+
+render "$WORK_DIR/wait.yaml" "${JOB_FLAGS[@]}" --set timeoutsMinutes.waitAllDatanodes=3
+assert "wait init container receives the timeout in seconds" 'grep -A1 "name: WAIT_ALL_DATANODES_SECONDS" "$WORK_DIR/wait.yaml" | grep -q "value: \"180\""'
+assert "init container change alone changes the Job name" 'job_name_changed wait'
+
+render "$WORK_DIR/cpu.yaml" "${JOB_FLAGS[@]}" --set resources.limits.cpus.mysqlds=4
+assert "users container receives the CPU limit" 'grep -A1 "limits:" "$WORK_DIR/cpu.yaml" | grep -q "cpu: 4$"'
+assert "main container change alone changes the Job name" 'job_name_changed cpu'
+
+render "$WORK_DIR/one-user.yaml" --set mode=upgrade --set-json "mysql.users=[$GENERATED_USER]"
+assert "different user lists yield different Job names" 'job_name_changed one-user'
 
 echo "=== upgrade: rotationId bump changes the Job name (Argo secret rotation) ==="
-# Same users, same (constant) revision — only existingSecret.rotationId differs
 ROTATED_USER=${EXTERNAL_USER/'"key":"reporting-password"'/'"key":"reporting-password","rotationId":"r2"'}
-render "$WORK_DIR/rot.yaml" --set mode=upgrade --set-json "mysql.users=[$ROTATED_USER]"
-render "$WORK_DIR/rot-base.yaml" --set mode=upgrade --set-json "mysql.users=[$EXTERNAL_USER]"
-NAME_ROT=$(grep -o "setup-mysql-users-[0-9]*-[a-f0-9]*" "$WORK_DIR/rot.yaml" | head -1)
-NAME_BASE=$(grep -o "setup-mysql-users-[0-9]*-[a-f0-9]*" "$WORK_DIR/rot-base.yaml" | head -1)
-assert "rotationId alone yields a different Job name" '[[ -n "$NAME_ROT" && -n "$NAME_BASE" && "$NAME_ROT" != "$NAME_BASE" ]]'
+render "$WORK_DIR/rot.yaml" --set mode=upgrade --set-json "mysql.users=[$GENERATED_USER,$ROTATED_USER]"
+assert "rotationId alone yields a different Job name" 'job_name_changed rot'
 
 echo "=== upgrade: no users -> no users Job ==="
 render "$WORK_DIR/upgrade-nousers.yaml" --set mode=upgrade
