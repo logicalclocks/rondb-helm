@@ -15,7 +15,8 @@
 #   set; an explicit MaxNoOfSchemaObjects below that sum fails the render.
 # Part 3, mysql.config.ndbUserRateLimits: needs rondbConfig.ActivateRateLimits
 #   and lands in every my.cnf.
-# Part 4, rondbConfig.RateLimitBudgetPercent: rendered only when set, 1 to 100.
+# Part 4, rondbConfig.RateLimitBudgetPercent: rendered only when set, 1 to 1000;
+#   above 100 it oversubscribes each data node's rate pool.
 
 set -euo pipefail
 
@@ -180,10 +181,12 @@ assert "70 is rendered, with no other rate limit setting" \
   '[ "$(ini RateLimitBudgetPercent)" = 70 ] && [ -z "$(ini MaxNoOfUserObjects)" ]'
 render --set rondbConfig.RateLimitBudgetPercent=1
 assert "1 is rendered" '[ "$(ini RateLimitBudgetPercent)" = 1 ]'
-render --set rondbConfig.RateLimitBudgetPercent=100
-assert "100 is rendered" '[ "$(ini RateLimitBudgetPercent)" = 100 ]'
+render --set rondbConfig.RateLimitBudgetPercent=200
+assert "200 is rendered" '[ "$(ini RateLimitBudgetPercent)" = 200 ]'
+render --set rondbConfig.RateLimitBudgetPercent=1000
+assert "1000 is rendered" '[ "$(ini RateLimitBudgetPercent)" = 1000 ]'
 assert "rejects 0" 'render_fails "RateLimitBudgetPercent" --set rondbConfig.RateLimitBudgetPercent=0'
-assert "rejects 101" 'render_fails "RateLimitBudgetPercent" --set rondbConfig.RateLimitBudgetPercent=101'
+assert "rejects 1001" 'render_fails "RateLimitBudgetPercent" --set rondbConfig.RateLimitBudgetPercent=1001'
 
 echo
 echo "passed: $PASS, failed: $FAIL"
