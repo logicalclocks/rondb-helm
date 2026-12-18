@@ -1226,9 +1226,15 @@
                         },
                         "tableOpenCache": {
                             "type": "integer",
-                            "description": "Number of open tables the MySQL servers cache (table_open_cache). A cached handler of an NDB table also holds NDB API buffers of its own once a query has read through it, about 80 KB with them, so this bounds most of the memory a MySQLd grows to. A table a query needs is opened even when the cache is full, so this is a soft limit. A table that no longer fits is opened again on its next use, which for NDB includes a statistics scan, so a working set of tables larger than the cache costs latency. The MySQL default of 4000 does not fit in the default memory limit of resources.limits.memory.mysqldMiB; raise the two together.",
+                            "description": "Number of open tables the MySQL servers cache (table_open_cache). A cached handler of an NDB table also holds NDB API buffers of its own once a query has read through it, about 80 KB with them, so this bounds most of the memory a MySQLd grows to. Changing it restarts the serving and DDL MySQL servers; the binlog servers and replica appliers take it at their next restart. A table a query needs is opened even when the cache is full, so this is a soft limit. A table that no longer fits is opened again on its next use, which for NDB includes a statistics scan, so a working set of tables larger than the cache costs latency. The MySQL default of 4000 does not fit in the default memory limit of resources.limits.memory.mysqldMiB; raise the two together.",
                             "default": 1000,
                             "minimum": 1
+                        },
+                        "tableDefinitionCache": {
+                            "type": "integer",
+                            "description": "Number of table definitions the MySQL servers cache (table_definition_cache). MySQL sizes it from table_open_cache when it is not set, which would shrink it with a smaller table cache; a definition costs a few KB.",
+                            "default": 2000,
+                            "minimum": 400
                         },
                         "tableOpenCacheInstances": {
                             "type": "integer",

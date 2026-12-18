@@ -428,7 +428,8 @@ spec:
 # every value, and there it would restart RonDB each time.
 {{- define "rondb.rolloutTarget" -}}
 {{- $mode := dict "isInstall" (include "rondb.isInstall" $) "isUpgrade" (include "rondb.isUpgrade" $) -}}
-{{ dict "chartVersion" $.Chart.Version "values" $.Values "mode" $mode | mustToJson | sha256sum }}
+{{- /* The rendered memory settings too: their defaults live in the template, so the same values can render them differently */ -}}
+{{ dict "chartVersion" $.Chart.Version "values" $.Values "mode" $mode "mysqldMemoryConfig" (include "rondb.mysqld.memoryConfig" $) | mustToJson | sha256sum }}
 {{- end -}}
 
 # MaxDMLOperationsPerTransaction cannot exceed MaxNoOfConcurrentOperations
