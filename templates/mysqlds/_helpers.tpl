@@ -346,3 +346,15 @@ include would return "<no value>", which is truthy.
 {{- define "rondb.disabledStorageEngines" -}}
 {{- if .Values.meta.ddlMySQLd.enabled }}{{ .Values.mysql.config.disabledStorageEngines | default "" }}{{ end -}}
 {{- end }}
+
+{{- /*
+The memory settings of every MySQL server, as my.cnf lines.
+The fallbacks cover values that lack the keys, such as those --reuse-values keeps from a release of the chart before them.
+*/}}
+{{- define "rondb.mysqld.memoryConfig" -}}
+{{- $c := .Values.mysql.config -}}
+table-open-cache           = {{ $c.tableOpenCache | default 1000 }}
+table-open-cache-instances = {{ $c.tableOpenCacheInstances | default 4 }}
+innodb-buffer-pool-size    = {{ $c.innodbBufferPoolSize | default "64M" }}
+innodb-log-buffer-size     = {{ $c.innodbLogBufferSize | default "16M" }}
+{{- end }}

@@ -27,7 +27,8 @@ spec:
         rondbService: {{ include "rondb.labels.rondbService.mysqld" $ }}
       annotations:
         configIniHash: {{ include "rondb.configIniHash" $ }}
-{{- /* A subPath mount never sees ConfigMap updates, so a changed list must restart the pods */}}
+{{- /* A subPath mount never sees ConfigMap updates, so a changed list or changed settings must restart the pods */}}
+        mysqldMemoryConfigHash: {{ include "rondb.mysqld.memoryConfig" $ | sha256sum }}
 {{- with include "rondb.disabledStorageEngines" $ }}
         disabledStorageEnginesHash: {{ . | sha256sum }}
 {{- end }}
