@@ -170,6 +170,7 @@ meta:
       nodePort: null
       nodeSelector: {}
       port: 3306
+      serviceType: ''
     headlessClusterIp:
       name: headless-mysqlds
       port: 3306
@@ -203,6 +204,7 @@ meta:
       name: rdrs-external
       nodePort: null
       nodeSelector: {}
+      serviceType: ''
     headlessClusterIpName: rdrs-cluster-ip
     ingress:
       class: nginx

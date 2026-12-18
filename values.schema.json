@@ -427,6 +427,12 @@
                                     "description": "Port to expose the service on",
                                     "default": 3306
                                 },
+                                "serviceType": {
+                                    "type": "string",
+                                    "enum": ["", "ClusterIP", "NodePort", "LoadBalancer"],
+                                    "default": "",
+                                    "description": "Type of the external Service: ClusterIP, NodePort or LoadBalancer. Empty follows managed: LoadBalancer when managed, NodePort when not. ClusterIP keeps the Service, with no load balancer and no node port, for clients that reach it by its cluster name, such as a gateway in front of the cluster. ClusterIP is refused with unmanaged load balancers on AWS."
+                                },
                                 "nodeSelector": {
                                     "additionalProperties": true,
                                     "description": "selector for nodes the load balancer can use to route traffic",
@@ -571,6 +577,12 @@
                                     "type": "object",
                                     "description": "Cloud provider load balancer specific annotations.",
                                     "default": {}
+                                },
+                                "serviceType": {
+                                    "type": "string",
+                                    "enum": ["", "ClusterIP", "NodePort", "LoadBalancer"],
+                                    "default": "",
+                                    "description": "Type of the external Service: ClusterIP, NodePort or LoadBalancer. Empty follows managed: LoadBalancer when managed, NodePort when not. ClusterIP keeps the Service, with no load balancer and no node port, for clients that reach it by its cluster name, such as a gateway in front of the cluster. ClusterIP is refused with unmanaged load balancers on AWS."
                                 },
                                 "nodeSelector": {
                                     "additionalProperties": true,
