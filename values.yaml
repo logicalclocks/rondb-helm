@@ -94,7 +94,7 @@ images:
     name: rondb
     registry: docker.io
     repository: hopsworks
-    tag: 26.02.17
+    tag: 26.02.18
   toolbox:
     name: hwutils
     registry: docker.io
