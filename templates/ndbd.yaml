@@ -258,7 +258,7 @@ spec:
             memory: {{ $.Values.resources.limits.memory.ndbmtdsMiB }}Mi
         env:
           - name: MGM_CONNECTION_STRING
-            value: {{ include "rondb.mgmdHostname" $ }}:1186
+            value: {{ include "rondb.mgmdConnectString" $ }}
           - name: MGMD_HOST
             value: {{ include "rondb.mgmdHostname" $ }}
           - name: NODE_GROUP

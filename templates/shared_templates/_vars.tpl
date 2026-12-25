@@ -6,17 +6,71 @@ restoreRemote
 backupRemote
 {{- end -}}
 
+{{/*
+Number of management servers, 1 or 2. Read with a default so that values
+without the key, as helm upgrade --reuse-values renders them for a release
+made before the key existed, keep the single management server.
+*/}}
+{{- define "rondb.numMgmds" -}}
+{{- $.Values.clusterSize.numMgmds | default 1 | int -}}
+{{- end -}}
+
+{{/* Hostname of one management server pod: dict "root" $ "index" <ordinal>. */}}
+{{- define "rondb.mgmdPodHostname" -}}
+{{ printf "%s-%d.%s.%s.svc.cluster.local"
+        .root.Values.meta.mgmd.statefulSetName
+        (int .index)
+        .root.Values.meta.mgmd.headlessClusterIp.name
+        .root.Release.Namespace
+}}
+{{- end -}}
+
+{{/* HostName of management server <index> in config.ini. */}}
+{{- define "rondb.mgmdConfigHostname" -}}
+{{- if include "rondb.isExternallyManaged" .root -}}
+{{ include "rondb.mgmdHostname" .root }}
+{{- else -}}
+{{ include "rondb.mgmdPodHostname" . }}
+{{- end -}}
+{{- end -}}
+
+{{/* Headless Service of the Ready management servers; exists with two of them. */}}
+{{- define "rondb.mgmdReadyServiceName" -}}
+{{ $.Values.meta.mgmd.headlessClusterIp.name }}-ready
+{{- end -}}
+
+{{/*
+One name that reaches a management server. With two of them it is the Service
+that resolves to the Ready ones only, so the scripts that wait for this name
+and then connect to it keep working when either is down. The REST server
+(rest_api.json) uses it too: rdrs2 accepts a single management server.
+*/}}
 {{- define "rondb.mgmdHostname" -}}
 {{- if include "rondb.isExternallyManaged" . -}}
 {{ printf "mgm.%s.svc.cluster.local"
         $.Release.Namespace
 }}
-{{- else -}}
-{{ printf "%s-0.%s.%s.svc.cluster.local"
-        $.Values.meta.mgmd.statefulSetName
-        $.Values.meta.mgmd.headlessClusterIp.name
+{{- else if gt (include "rondb.numMgmds" . | int) 1 -}}
+{{ printf "%s.%s.svc.cluster.local"
+        (include "rondb.mgmdReadyServiceName" .)
         $.Release.Namespace
 }}
+{{- else -}}
+{{ include "rondb.mgmdPodHostname" (dict "root" $ "index" 0) }}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Connect string naming every management server, for the processes that keep it
+(data nodes, MySQL servers): they try the next one when the first is down.
+*/}}
+{{- define "rondb.mgmdConnectString" -}}
+{{- if include "rondb.isExternallyManaged" . -}}
+{{ include "rondb.mgmdHostname" . }}:1186
+{{- else -}}
+{{- range $i := until (include "rondb.numMgmds" $ | int) -}}
+{{- if $i }},{{ end }}{{ include "rondb.mgmdPodHostname" (dict "root" $ "index" $i) }}:1186
+{{- end -}}
 {{- end -}}
 {{- end -}}
 

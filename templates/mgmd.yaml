@@ -10,7 +10,7 @@ metadata:
   namespace: {{ .Release.Namespace }}
 spec:
   serviceName: {{ .Values.meta.mgmd.headlessClusterIp.name }}
-  replicas: 1
+  replicas: {{ include "rondb.numMgmds" . }}
   selector:
     # Used by the Deployment to select and manage existing pods with the specified label
     matchLabels:
@@ -52,6 +52,25 @@ spec:
 {{- include "rondb.nodeSelector" (dict "nodeSelector" .Values.nodeSelector.mgmd) | indent 6 }}
 {{- include "rondb.tolerations" (dict "tolerations" .Values.tolerations.mgmd) | indent 6 }}
 {{- include "rondb.PodSecurityContext" $ | indent 6 }}
+{{- if gt (include "rondb.numMgmds" . | int) 1 }}
+      affinity:
+        podAntiAffinity:
+          # One node must not take both management servers down with it.
+{{- if .Values.isMultiNodeCluster }}
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchLabels:
+                rondbService: {{ include "rondb.labels.rondbService.mgmd" $ }}
+            topologyKey: kubernetes.io/hostname
+{{- end }}
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              labelSelector:
+                matchLabels:
+                  rondbService: {{ include "rondb.labels.rondbService.mgmd" $ }}
+              topologyKey: topology.kubernetes.io/zone
+{{- end }}
       {{ if .Values.priorityClass -}}
       priorityClassName: {{ .Values.priorityClass | quote }}
       {{- end  }}
@@ -64,7 +83,27 @@ spec:
           - /bin/bash
           - -c
           - |
+{{- if gt (include "rondb.numMgmds" . | int) 1 }}
+{{ tpl (.Files.Get "files/scripts/mgmds_ha.sh") . | indent 12 }}
+{{- else }}
 {{ tpl (.Files.Get "files/scripts/mgmds.sh") . | indent 12 }}
+{{- end }}
+{{- if gt (include "rondb.numMgmds" . | int) 1 }}
+        # A management server that joins a running cluster keeps its client
+        # port closed until it is the arbitrator or ArbitrationRankWait (60s)
+        # has passed. With two of them the other one stays arbitrator, so the
+        # wait runs to its end, and the liveness probe must not count it.
+        startupProbe:
+          exec:
+            command:
+            - /bin/bash
+            - -c
+            - ndb_mgm -e show
+          initialDelaySeconds: 5
+          failureThreshold: 36
+          periodSeconds: 5
+          timeoutSeconds: 5
+{{- end }}
         # MGMDs have publishNotReadyAddresses set to false.
         # Adding a readiness probe will therefore have a direct
         # effect on whether other services can reach the MGMd.
@@ -73,7 +112,14 @@ spec:
             command:
             - /bin/bash
             - -c
+{{- if gt (include "rondb.numMgmds" . | int) 1 }}
+            # Ready once it serves the configuration of its own config.ini
+            # (mgmds_ha.sh). Clients find a Ready management server through
+            # the {{ include "rondb.mgmdReadyServiceName" . }} Service.
+            - ndb_mgm -e show && test -f /tmp/mgmd-config-applied
+{{- else }}
             - ndb_mgm -e show
+{{- end }}
           initialDelaySeconds: 5
           failureThreshold: 3
           periodSeconds: 4
@@ -133,6 +179,11 @@ metadata:
 spec:
   # Headless service for individual DNS records for the pods
   clusterIP: None
+{{- if gt (include "rondb.numMgmds" . | int) 1 }}
+  # A starting management server has to reach the other one, and be reached by
+  # it, before either can be Ready.
+  publishNotReadyAddresses: true
+{{- end }}
   # Match the spec.template.metadata.labels of the Deployment
   selector:
     rondbService: {{ include "rondb.labels.rondbService.mgmd" $ }}
@@ -152,3 +203,35 @@ spec:
 {{- end -}}
 {{- end -}}
 {{ include "rondb.mgmdManifests" . }}
+{{- if and (gt (include "rondb.numMgmds" . | int) 1) (not (include "rondb.isExternallyManaged" .)) }}
+---
+# Resolves to the Ready management servers only. With two of them the pod
+# names of the headless Service above resolve before a pod is Ready, so the
+# clients that wait for a name and then connect to it use this one
+# (rondb.mgmdHostname). Kept out of rondb.mgmdManifests: the pre-upgrade hook
+# may patch the objects that exist, not create one.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "rondb.mgmdReadyServiceName" . }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  clusterIP: None
+  selector:
+    rondbService: {{ include "rondb.labels.rondbService.mgmd" $ }}
+  ports:
+    - protocol: TCP
+      port: {{ .Values.meta.mgmd.headlessClusterIp.port }}
+      targetPort: 1186
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: mgmd-pdb
+  namespace: {{ .Release.Namespace }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      rondbService: {{ include "rondb.labels.rondbService.mgmd" $ }}
+{{- end }}
