@@ -27,7 +27,8 @@ spec:
         rondbService: {{ include "rondb.labels.rondbService.mysqld" $ }}
       annotations:
         configIniHash: {{ include "rondb.configIniHash" $ }}
-{{- /* A subPath mount never sees ConfigMap updates, so a changed list must restart the pods */}}
+{{- /* A subPath mount never sees ConfigMap updates, so a changed list or changed settings must restart the pods */}}
+        mysqldMemoryConfigHash: {{ include "rondb.mysqld.memoryConfig" $ | sha256sum }}
 {{- with include "rondb.disabledStorageEngines" $ }}
         disabledStorageEnginesHash: {{ . | sha256sum }}
 {{- end }}
@@ -173,6 +174,10 @@ spec:
             valueFrom:
               fieldRef:
                 fieldPath: metadata.name
+{{- with include "rondb.mysqld.mallocArenaMax" $ }}
+          - name: MALLOC_ARENA_MAX
+            value: {{ . | quote }}
+{{- end }}
 {{ include "rondb.mysqld.probes" (dict "tls" $.Values.meta.mysqld.statefulSet.endToEndTls.enabled "startupTimeoutMinutes" $.Values.timeoutsMinutes.mysqldStartupProbe) | indent 8 }}
         volumeMounts:
         # Only mount single file, otherwise entire directory becomes read-only

@@ -78,6 +78,9 @@ jobs:
         - name: Disabled storage engine tests
           run: ./test_scripts/disabled-storage-engines-test.sh
 
+        - name: MySQL server memory setting tests
+          run: ./test_scripts/mysqld-memory-config-test.sh
+
         # PyYAML is not part of the runner's Python standard library; the
         # image-tag extraction below and the SIGTERM test import it. The
         # runner's system Python is externally managed (PEP 668), so use apt
