@@ -265,13 +265,14 @@ metadata:
 {{ $k | indent 4 }}: {{ $v | quote }}
 {{- end }}
 spec:
-  {{- if include "rdrs.managedLoadBalancers" . }}
+  {{- $serviceType := include "rdrs.serviceType" . }}
+  {{- if eq $serviceType "LoadBalancer" }}
   type: LoadBalancer
 {{- if .Values.meta.rdrs.externalLoadBalancer.class }}
   loadBalancerClass: {{ .Values.meta.rdrs.externalLoadBalancer.class }}
 {{- end }}
-{{- else if include "rdrs.unmanagedLoadBalancers" . }}
-  type: NodePort
+{{- else }}
+  type: {{ $serviceType }}
 {{- end }}
   selector:
     rondbService: {{ include "rondb.labels.rondbService.rdrs" $ }}
@@ -280,7 +281,7 @@ spec:
       protocol: TCP
       port: 4406
       targetPort: 4406
-      {{- if and (include "rdrs.unmanagedLoadBalancers" .) .Values.meta.rdrs.externalLoadBalancer.nodePort }}
+      {{- if and (eq $serviceType "NodePort") .Values.meta.rdrs.externalLoadBalancer.nodePort }}
       nodePort: {{ .Values.meta.rdrs.externalLoadBalancer.nodePort | int }}
       {{- end }}
 {{- end }}
