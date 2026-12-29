@@ -52,6 +52,7 @@ clusterSize:
   maxNumRdrs: 2
   minNumMySQLServers: 1
   minNumRdrs: 1
+  numMgmds: 1
   numNodeGroups: 1
 createPriorityClass: true
 enableSecurityContext: true

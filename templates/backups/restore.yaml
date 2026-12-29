@@ -55,7 +55,7 @@ spec:
           SOCKET={{ include "rondb.dataDir" $ }}/mysql.sock
           CMD=("mysqld" \
             "--ndbcluster" \
-            "--ndb-connectstring={{ include "rondb.mgmdHostname" . }}:1186" \
+            "--ndb-connectstring={{ include "rondb.mgmdConnectString" . }}" \
             "--ndb-cluster-connection-pool=1" \
             "--user=mysql" \
             "--basedir=/srv/hops/mysql" \

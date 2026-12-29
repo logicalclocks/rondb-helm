@@ -60,6 +60,10 @@ spec:
           values:
 {{- $allLabels := include "rondb.labels.rondbService.all" $ | fromYamlArray }}
 {{- $excludeMgmd := without $allLabels $mgmdLabel }}
+{{- if gt (include "rondb.numMgmds" $ | int) 1 }}
+{{- /* Two management servers agree on the configuration with each other. */}}
+{{- $excludeMgmd = $allLabels }}
+{{- end }}
 {{- $excludeMgmd | toYaml | nindent 10 }}
 
 {{- if $.Values.networkPolicy.mgmds.ingressSelectors }}

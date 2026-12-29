@@ -67,7 +67,7 @@ spec:
               ndb_mgm --ndb-connectstring=$MGM_CONNECTSTRING -e "START BACKUP $BACKUP_ID SNAPSHOTEND WAIT COMPLETED"
             env:
             - name: MGM_CONNECTSTRING
-              value: {{ include "rondb.mgmdHostname" . }}:1186
+              value: {{ include "rondb.mgmdConnectString" . }}
             volumeMounts:
             - name: backup-id
               mountPath: /home/hopsworks/backup-id
